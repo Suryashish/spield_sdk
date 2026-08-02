@@ -1,0 +1,28 @@
+{
+  "key": "custom",
+  "networkName": "LOCAL",
+  "networkPassphrase": "Standalone Network ; February 2017",
+  "rpcUrl": "http://localhost:8000/soroban/rpc",
+  "horizonUrl": "http://localhost:8000",
+  "explorerUrl": "http://localhost:8000",
+  "decimals": 7,
+  "contracts": {
+    "wrapper": "REPLACE_WITH_WRAPPER_CONTRACT_ID",
+    "strategy": "REPLACE_WITH_STRATEGY_CONTRACT_ID",
+    "vault": "REPLACE_WITH_VAULT_CONTRACT_ID",
+    "market": "REPLACE_WITH_MARKET_CONTRACT_ID",
+    "pt": "REPLACE_WITH_PT_SAC_CONTRACT_ID",
+    "yt": "REPLACE_WITH_YT_SAC_CONTRACT_ID",
+    "usdc": "REPLACE_WITH_USDC_SAC_CONTRACT_ID"
+  },
+  "assets": {
+    "pt": {
+      "code": "SPLDPT",
+      "issuer": "REPLACE_WITH_PT_ISSUER_ADDRESS"
+    },
+    "yt": {
+      "code": "SPLDYT",
+      "issuer": "REPLACE_WITH_YT_ISSUER_ADDRESS"
+    }
+  }
+}

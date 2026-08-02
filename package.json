@@ -1,0 +1,54 @@
+{
+  "name": "@spield/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for Spield Protocol fixed-rate yield on Stellar.",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "USAGE.md",
+    "CHANGELOG.md",
+    "RELEASE.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "test": "pnpm run test:unit && pnpm run test:integration",
+    "test:unit": "vitest run test/unit test/amount.test.ts test/config.test.ts test/mock-client.test.ts test/validation.test.ts",
+    "test:integration": "vitest run test/integration",
+    "test:e2e:local": "vitest run test/e2e/local --testTimeout 120000",
+    "test:e2e:testnet": "vitest run test/e2e/testnet --testTimeout 120000",
+    "test:package": "pnpm run build && pnpm --dir examples/fixed-rate-vault install --frozen-lockfile && node test/package/consumer.mjs",
+    "test:all": "pnpm run typecheck && pnpm run test && pnpm run build && pnpm run test:package && pnpm run test:e2e:local",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "spield",
+    "stellar",
+    "soroban",
+    "sdk",
+    "fixed-rate",
+    "yield"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.3",
+    "vitest": "^2.1.8"
+  }
+}
