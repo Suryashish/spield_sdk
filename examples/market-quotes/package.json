@@ -1,0 +1,12 @@
+{
+  "name": "spield-market-quotes-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@spield/sdk": "file:../..",
+    "tsx": "^4.19.2"
+  }
+}

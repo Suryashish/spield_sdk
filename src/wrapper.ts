@@ -54,18 +54,32 @@ export class WrapperClient {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('PositionNotFound') || /Error\(Contract, ?#20\)/.test(msg)) {
+          // Position slot is empty — count as a miss toward the streak limit.
           misses += 1;
+          continue;
+        }
+        // XDR / protocol-version parse errors: the position exists on-chain but
+        // the local stellar-sdk cannot decode it yet.  Skip it without inflating
+        // the miss streak so the rest of the range is still scanned.
+        if (msg.includes('version mismatch') || msg.includes('could not be parsed') || err instanceof TypeError) {
           continue;
         }
         throw err;
       }
       misses = 0;
       if (String(raw.owner) !== input.owner) continue;
-      const value = await this.getPositionValue({ positionId: id });
+      let value: PositionValue | null = null;
+      try {
+        value = await this.getPositionValue({ positionId: id });
+      } catch {
+        // If position_value also fails to parse, skip this position silently.
+        continue;
+      }
       if (value && (value.open || value.ptAmount.raw > 0n || value.ytAmount.raw > 0n)) positions.push(value);
     }
     return positions;
   }
+
 
   async getSolvency(): Promise<SolvencyStatus> {
     const tuple = await this.soroban.read<unknown[]>(this.network.contracts.wrapper, 'solvency');

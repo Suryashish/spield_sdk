@@ -56,7 +56,20 @@ export class SorobanClient {
       .setTimeout(30)
       .build();
 
-    const sim = await this.server.simulateTransaction(tx);
+    // The Stellar SDK can throw TypeError when deserialising XDR responses
+    // from a protocol version newer than the SDK supports ("Bad union switch").
+    // Normalise those into SpieldContractError so callers can handle them cleanly.
+    let sim: Awaited<ReturnType<typeof this.server.simulateTransaction>>;
+    try {
+      sim = await this.server.simulateTransaction(tx);
+    } catch (err) {
+      throw new SpieldContractError(
+        `${method} response could not be parsed (SDK/protocol version mismatch): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+        err,
+      );
+    }
     if (rpc.Api.isSimulationError(sim)) {
       throw new SpieldContractError(`${method} failed: ${sim.error}`, sim.error);
     }
