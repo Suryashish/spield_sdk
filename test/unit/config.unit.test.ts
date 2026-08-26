@@ -53,6 +53,16 @@ describe('testnet()', () => {
     expect(assets.pt.issuer).toBeTruthy();
     expect(assets.yt.issuer).toBeTruthy();
   });
+
+  it('contains the current SR deployment and only one v2 trustline asset', () => {
+    const { v2 } = testnet();
+    expect(v2).toBeDefined();
+    for (const key of ['sr', 'strategy', 'yieldEngine', 'market', 'vault', 'router', 'pt', 'usdc'] as const) {
+      expect(v2?.contracts[key]).toMatch(/^C[A-Z2-7]{55}$/);
+    }
+    expect(v2?.assets.pt.code).toBe('SPLDPT5');
+    expect(Object.keys(v2?.assets ?? {})).toEqual(['pt']);
+  });
 });
 
 describe('mainnetPreview()', () => {

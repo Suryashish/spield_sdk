@@ -5,6 +5,10 @@ export type SpieldClientOptions = {
   network?: SpieldNetworkConfig;
   signer?: SpieldSigner;
   simulationSource?: string;
+  /** Maximum time to wait for Soroban RPC to index a submitted transaction. Defaults to 120 seconds. */
+  confirmationTimeoutMs?: number;
+  /** Delay between confirmation polls. Defaults to 1 second. */
+  confirmationPollIntervalMs?: number;
 };
 
 export type CallOptions = {

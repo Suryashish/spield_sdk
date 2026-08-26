@@ -8,6 +8,7 @@ import { TokensClient } from './tokens';
 import type { SpieldClientOptions } from './types';
 import { VaultClient } from './vault';
 import { WrapperClient } from './wrapper';
+import { SpieldV2Client } from './v2-client';
 
 export class SpieldClient {
   readonly network;
@@ -17,6 +18,10 @@ export class SpieldClient {
   readonly tokens: TokensClient;
   readonly portfolio: PortfolioClient;
   readonly protocol: ProtocolClient;
+  /** Current SR-based Spield protocol. */
+  readonly v2: SpieldV2Client;
+  /** Alias for `v2`, making the recommended protocol generation explicit. */
+  readonly current: SpieldV2Client;
 
   constructor(options: SpieldClientOptions = {}) {
     this.network = options.network ?? testnet();
@@ -24,6 +29,8 @@ export class SpieldClient {
       network: this.network,
       signer: options.signer,
       simulationSource: options.simulationSource ?? DEFAULT_SIMULATION_SOURCE,
+      confirmationTimeoutMs: options.confirmationTimeoutMs,
+      confirmationPollIntervalMs: options.confirmationPollIntervalMs,
     });
     const horizon = new HorizonClient(this.network);
 
@@ -33,5 +40,7 @@ export class SpieldClient {
     this.tokens = new TokensClient(this.network, soroban, horizon, options.signer);
     this.portfolio = new PortfolioClient(this.tokens, this.wrapper, this.vault, this.market, this.network.decimals);
     this.protocol = new ProtocolClient(this.wrapper);
+    this.v2 = new SpieldV2Client(this.network, soroban, horizon, options.signer);
+    this.current = this.v2;
   }
 }

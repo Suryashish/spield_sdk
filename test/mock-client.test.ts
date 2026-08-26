@@ -11,5 +11,10 @@ describe('SpieldClient', () => {
     expect(client.tokens).toBeTruthy();
     expect(client.portfolio).toBeTruthy();
     expect(client.protocol).toBeTruthy();
+    expect(client.v2).toBeTruthy();
+    expect(client.current).toBe(client.v2);
+    expect(client.v2.sr).toBeTruthy();
+    expect(client.v2.yield).toBeTruthy();
+    expect(client.v2.router).toBeTruthy();
   });
 });

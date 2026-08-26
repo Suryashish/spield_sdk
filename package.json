@@ -1,6 +1,6 @@
 {
   "name": "@spield/sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript SDK for Spield Protocol fixed-rate yield on Stellar.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -29,7 +29,9 @@
     "test:integration": "vitest run test/integration",
     "test:e2e:local": "vitest run test/e2e/local --testTimeout 120000",
     "test:e2e:testnet": "vitest run test/e2e/testnet --testTimeout 120000",
-    "test:package": "pnpm run build && pnpm --dir examples/fixed-rate-vault install --frozen-lockfile && node test/package/consumer.mjs",
+    "test:package": "pnpm run build && node test/package/consumer.mjs",
+    "demo": "pnpm --dir examples/sdk-test-app dev",
+    "build:demo": "pnpm --dir examples/sdk-test-app run build",
     "test:all": "pnpm run typecheck && pnpm run test && pnpm run build && pnpm run test:package && pnpm run test:e2e:local",
     "typecheck": "tsc --noEmit"
   },
@@ -43,6 +45,7 @@
   ],
   "license": "MIT",
   "dependencies": {
+    "@spield/sdk": "link:../../../.local/share/pnpm/global/5/node_modules/@spield/sdk",
     "@stellar/stellar-sdk": "^13.1.0",
     "dotenv": "^17.4.2"
   },

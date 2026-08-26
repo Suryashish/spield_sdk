@@ -1,5 +1,26 @@
 export type SpieldNetworkKey = 'testnet' | 'mainnet' | 'custom';
 
+export type SpieldV2NetworkConfig = {
+  contracts: {
+    /** Standardized Return share token over the strategy. */
+    sr: string;
+    strategy: string;
+    /** PT/YT engine. This contract is also the custom SEP-41 YT token. */
+    yieldEngine: string;
+    /** PT/SR market. */
+    market: string;
+    vault: string;
+    router: string;
+    /** Principal Token Stellar Asset Contract. */
+    pt: string;
+    usdc: string;
+  };
+  assets: {
+    /** The only trustline required by v2. YT is a contract token, not a classic asset. */
+    pt: { code: string; issuer: string };
+  };
+};
+
 export type SpieldNetworkConfig = {
   key: SpieldNetworkKey;
   networkName: 'TESTNET' | 'PUBLIC' | string;
@@ -20,6 +41,8 @@ export type SpieldNetworkConfig = {
     pt: { code: string; issuer: string };
     yt: { code: string; issuer: string };
   };
+  /** Current SR-based protocol deployment. Omitted on networks where v2 is not deployed. */
+  v2?: SpieldV2NetworkConfig;
   decimals: number;
 };
 
@@ -47,6 +70,21 @@ export const testnet = (): SpieldNetworkConfig => ({
   assets: {
     pt: { code: 'SPLDPT', issuer: 'GD6OOYY52IZRHSAMA6MMAG24MCPD5UWK7HLKPTBG5X2I2L7H3FF2U6LL' },
     yt: { code: 'SPLDYT', issuer: 'GD6OOYY52IZRHSAMA6MMAG24MCPD5UWK7HLKPTBG5X2I2L7H3FF2U6LL' },
+  },
+  v2: {
+    contracts: {
+      sr: 'CDL44OYHVIZQSQZOPC7P5YWCKPWYAI7LYT62RROKOSVIXFU43YOJ7IF2',
+      strategy: 'CCC7C4RGNRHSIHCW4FI2FFEVA5BM5NCLKHM3TK3YA5WR4DDMLGRLJT4Q',
+      yieldEngine: 'CDR4LNBYRPNCKXVMJEJ3XMSGEBRLABDSNBY5W327LT2E65MCCWFHS5ZB',
+      market: 'CAFY2E5GSDNGL3UCYP7JZ2VZHVR2VHAVX5J3M7SBMA4KZUHRFHV4A74Z',
+      vault: 'CAHWXX7DQKAJ733SL7U7IHDG5JHGKIW74JN23AY2WQDESQSV4BW2VBHV',
+      router: 'CDXTGSSWYYI3D4YIOJJ32FVWZAE3QRABSDJ2OFEESO3UMG73BV4DI6IT',
+      pt: 'CCEJSM4TFAKQ4F5XCMRRRAFHT2DYAXXX5IZMK4MX4SH6M4VT5ZO75S3K',
+      usdc: 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU',
+    },
+    assets: {
+      pt: { code: 'SPLDPT5', issuer: 'GCCDH7PSRAB6SKZPKBGTJYKKUCPSR3SNI3GCCFLTHR2Z6E6ASN5EEAYX' },
+    },
   },
   decimals: 7,
 });

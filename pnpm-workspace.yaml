@@ -1,2 +1,5 @@
 allowBuilds:
   esbuild: set this to true or false
+
+overrides:
+  '@spield/sdk': link:../../../.local/share/pnpm/global/5/node_modules/@spield/sdk

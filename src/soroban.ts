@@ -18,9 +18,14 @@ export type SorobanContext = {
   network: SpieldNetworkConfig;
   signer?: SpieldSigner;
   simulationSource: string;
+  confirmationTimeoutMs?: number;
+  confirmationPollIntervalMs?: number;
 };
 
 export const DEFAULT_SIMULATION_SOURCE = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4UBSPIEWCEIC2HFSBVVI';
+/** Testnet RPC can index an accepted transaction noticeably after ledger close. */
+export const DEFAULT_CONFIRMATION_TIMEOUT_MS = 120_000;
+export const DEFAULT_CONFIRMATION_POLL_INTERVAL_MS = 1_000;
 
 export const createRpcServer = (network: SpieldNetworkConfig) =>
   new rpc.Server(network.rpcUrl, { allowHttp: network.rpcUrl.startsWith('http://') });
@@ -112,26 +117,46 @@ export class SorobanClient {
       throw new SpieldRpcError(`Submission failed: ${JSON.stringify(sent.errorResult)}`, sent.errorResult);
     }
 
-    const hash = sent.hash;
-    for (let i = 0; i < 30; i += 1) {
+    return this.waitForConfirmation(sent.hash);
+  }
+
+  private async waitForConfirmation(hash: string): Promise<TransactionResult> {
+    const timeoutMs = positiveMs(this.context.confirmationTimeoutMs, DEFAULT_CONFIRMATION_TIMEOUT_MS);
+    const pollIntervalMs = positiveMs(this.context.confirmationPollIntervalMs, DEFAULT_CONFIRMATION_POLL_INTERVAL_MS);
+    const deadline = Date.now() + timeoutMs;
+    let lastRpcError: unknown;
+
+    do {
       try {
         const result = await this.server.getTransaction(hash);
         if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
           return { hash, status: 'success', explorerUrl: explorerTx(this.context.network, hash) };
         }
         if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
-          throw new SpieldRpcError(`Transaction failed on-chain: ${hash}`);
+          throw new SpieldRpcError(`Transaction failed on-chain: ${hash}`, result);
         }
       } catch (err) {
         if (err instanceof SpieldRpcError) throw err;
+        // A transient getTransaction failure must not make an accepted transaction
+        // look failed. Keep waiting and surface its diagnostic only if we exhaust
+        // the confirmation window.
+        lastRpcError = err;
       }
-      await sleep(1000);
-    }
-    throw new SpieldRpcError(`Timed out waiting for transaction confirmation: ${hash}`);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(pollIntervalMs, remaining));
+    } while (Date.now() <= deadline);
+
+    throw new SpieldRpcError(
+      `Timed out waiting ${timeoutMs}ms for transaction confirmation: ${hash}. The transaction was submitted and may still settle; check the explorer before resubmitting.`,
+      lastRpcError,
+    );
   }
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const positiveMs = (value: number | undefined, fallback: number) =>
+  Number.isFinite(value) && (value ?? 0) > 0 ? Math.floor(value!) : fallback;
 
 const parseContractError = (raw: string, method: string): string => {
   const text = raw || '';

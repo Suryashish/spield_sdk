@@ -36,3 +36,10 @@ export class SpieldContractError extends SpieldSdkError {
     this.name = 'SpieldContractError';
   }
 }
+
+export class SpieldConfigurationError extends SpieldSdkError {
+  constructor(message: string, cause?: unknown) {
+    super(message, 'configuration_error', cause);
+    this.name = 'SpieldConfigurationError';
+  }
+}

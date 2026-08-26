@@ -1,68 +1,71 @@
 # @spield/sdk
 
-TypeScript SDK for Spield Protocol fixed-rate yield on Stellar.
+TypeScript SDK for Spield Protocol on Stellar. The recommended `client.current` (alias `client.v2`)
+API targets the live SR-based Testnet contracts deployed on 2026-08-25.
 
 ```ts
-import { SpieldClient, FreighterSigner, testnet } from '@spield/sdk';
+import { FreighterSigner, SpieldClient, testnet } from '@spield/sdk';
 
 const client = new SpieldClient({
   network: testnet(),
   signer: new FreighterSigner(),
 });
 
-const quote = await client.vault.quoteFixedRate({ amount: '100' });
-const tx = await client.vault.deposit({ amount: '100' });
-const portfolio = await client.portfolio.getPortfolio({ owner });
-const solvency = await client.protocol.getSolvency();
+const health = await client.current.protocol.getHealth();
+const fixedQuote = await client.current.vault.quoteFixedRate({ amount: '100' });
+const ptQuote = await client.current.router.quoteBuyPt({ usdcIn: '100' });
+
+await client.current.tokens.ensurePtTrustline();
+await client.current.router.buyPt({ usdcIn: '100' });
 ```
 
-The initial SDK is Testnet-first, TypeScript-first, browser-compatible, and wallet-agnostic. The core package never reads Vite env vars or app wallet singleton state.
+## Current protocol model
 
-See [USAGE.md](./USAGE.md) for installation, wallet setup, fixed-rate vault, PT/YT, market, portfolio, and error-handling examples.
+- `current.sr`: wrap USDC into yield-bearing SR shares; unwrap fully or partially
+- `current.yield`: mint/redeem PT+YT, read/claim interest, transfer YT
+- `current.market`: PT/SR quotes, PT and YT trades, liquidity
+- `current.vault`: fixed-rate USDC quotes, receipts, deposit, redeem, harvest
+- `current.router`: supported one-transaction USDC routes for PT, redemption, and yield claims
+- `current.tokens`: USDC/SR/PT/YT balances and the one required PT trustline
+- `current.portfolio`: wallet-wide v2 balances, interest, LP position, and vault receipts
+- `current.protocol`: cross-contract health and yield-engine solvency
 
-## Public API
+SR is a share token, so one SR is not one USDC. The yield engine is also the custom SEP-41 YT
+token. There is no YT Stellar asset and no YT trustline; only PT requires a classic-asset trustline.
 
-- `client.vault`: fixed-rate quotes, stats, receipts, deposits, redemption, harvest
-- `client.wrapper`: raw PT/YT positions, mint, claim yield, redeem PT, combine and redeem
-- `client.market`: PT/USDC stats, quotes, swaps, LP position, YT route preview
-- `client.tokens`: balances and PT/YT trustline setup
-- `client.portfolio`: balances, wrapper positions, fixed receipts, LP position
-- `client.protocol`: solvency, pause state, maturity, current Blend rate
+The deployed Blend-backed stack cannot fit a YT wrap+trade or trade+unwrap into one Soroban
+transaction. Use `current.buyYtFromUsdc()` and `current.sellYtToUsdc()`; they deliberately use up to
+two wallet signatures and report progress.
 
-## Development
+The original v1 clients remain at the top level (`client.wrapper`, `client.market`, `client.vault`,
+and related namespaces) for backward compatibility. New applications should use `client.current`.
+
+See [USAGE.md](./USAGE.md) for complete examples.
+
+## Development and verification
 
 ```bash
 pnpm install
+pnpm run typecheck
 pnpm test
-pnpm build
+pnpm run build
+pnpm run test:package
+pnpm run test:e2e:testnet
 ```
 
-## Testing
+The Testnet read suite validates SR, yield-engine solvency, PT/SR reserves and prices, vault backing,
+and router quotes against the checked-in live deployment. The write smoke test is skipped unless a
+disposable funded `SPIELD_E2E_SECRET` is provided; it only creates/verifies the v2 PT trustline.
+
+## Manual SDK test app
+
+Run the deliberately simple browser test console to exercise every current SDK method against
+Testnet:
 
 ```bash
-pnpm run test:unit          # deterministic helpers
-pnpm run test:integration   # mocked Soroban/Horizon client behavior
-pnpm run test:package       # ESM and CommonJS package imports
-pnpm run test:e2e:testnet   # deployed Testnet read smoke; write smoke needs SPIELD_E2E_SECRET
-pnpm run test:e2e:local     # requires SPIELD_E2E_DEPLOYMENT_MANIFEST
+pnpm --dir examples/sdk-test-app install
+pnpm demo
 ```
 
-Copy `.env.e2e.example` to `.env.e2e` and provide only disposable test credentials. The local E2E manifest is a complete `SpieldNetworkConfig` JSON document produced by a local protocol deployment.
-
-The current deployed v2 Testnet configuration is recorded in `test/e2e/testnet/deployment-manifest.json`; it contains public addresses only, never a wallet secret.
-
-Start from `test/e2e/local/deployment-manifest.example.json`, or generate the ignored local manifest from the protocol deployment state file:
-
-```bash
-SPIELD_E2E_USDC_SAC=C... \
-node scripts/create-e2e-manifest.mjs \
-  /path/to/deploy.state \
-  test/e2e/local/deployment-manifest.json \
-  G...PT_YT_ISSUER
-```
-
-Before first write flows, call:
-
-```ts
-await client.tokens.ensurePtYtTrustlines();
-```
+Reads work without a wallet. Writing requires Freighter and a disposable funded Testnet account.
+See [the demo README](./examples/sdk-test-app/README.md) for details.
