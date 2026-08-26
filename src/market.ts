@@ -1,7 +1,7 @@
 import { assertPositiveAmount, fromBaseUnits, tokenAmount } from './amount';
 import type { SpieldNetworkConfig } from './config';
 import type { SpieldSigner } from './signer';
-import { addr, i128, toBig, toNum, type SorobanClient } from './soroban';
+import { addr, i128, toBig, toNum, u32, type SorobanClient } from './soroban';
 import type { TokenAmount, TransactionResult } from './types';
 
 const SCALE_12 = 10n ** 12n;
@@ -94,6 +94,27 @@ export class MarketClient {
       usdcRecovered: tokenAmount(recovered, 'USDC', this.network.decimals),
       netCost: tokenAmount(raw - recovered, 'USDC', this.network.decimals),
     };
+  }
+
+  /**
+   * **Seed calibration** — how much PT to pair with `usdcIn` so the pool *opens* at `targetApyBps`
+   * (e.g. `500` = 5.00%). Read-only; call before `addLiquidity` when seeding a fresh pool.
+   *
+   * A balanced seed is **not** neutral. `rate_anchor` is pinned at par so PT converges to 1.0 at
+   * maturity, which means a 50/50 pool prices PT at exactly par and implies **0% APY** — a venue
+   * where buying PT and holding to maturity loses the swap fee. Positive yield requires a PT-heavy
+   * pool, and this returns exactly how heavy.
+   *
+   * Returns `0` when the target is unreachable (at/after maturity, or so extreme the pool would
+   * open outside the tradeable proportion band). **Do not fall back to a 1:1 seed on `0`** — that
+   * is precisely the losing configuration.
+   */
+  async seedPtForApy(input: { usdcIn: string | number; targetApyBps: number }): Promise<TokenAmount> {
+    const raw = await this.soroban.read<unknown>(this.network.contracts.market, 'seed_pt_for_apy', [
+      i128(assertPositiveAmount(input.usdcIn, this.network.decimals)),
+      u32(input.targetApyBps),
+    ]);
+    return tokenAmount(toBig(raw), 'PT', this.network.decimals);
   }
 
   async getLpPosition(input: { owner: string }): Promise<LpPosition | null> {

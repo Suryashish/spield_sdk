@@ -27,6 +27,7 @@ export const createRpcServer = (network: SpieldNetworkConfig) =>
 
 export const i128 = (v: bigint): xdr.ScVal => nativeToScVal(v, { type: 'i128' });
 export const u64 = (v: bigint | number): xdr.ScVal => nativeToScVal(BigInt(v), { type: 'u64' });
+export const u32 = (v: number): xdr.ScVal => nativeToScVal(v, { type: 'u32' });
 export const addr = (a: string): xdr.ScVal => new Address(a).toScVal();
 
 export const toBig = (v: unknown): bigint => {

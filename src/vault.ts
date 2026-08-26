@@ -1,9 +1,16 @@
 import { assertPositiveAmount, tokenAmount, toBaseUnits } from './amount';
 import { SpieldValidationError } from './errors';
 import type { SpieldSigner } from './signer';
-import { addr, i128, toBig, toNum, u64, type SorobanClient } from './soroban';
+import { addr, i128, toBig, toNum, u32, u64, type SorobanClient } from './soroban';
 import type { SpieldNetworkConfig } from './config';
 import type { TokenAmount, TransactionResult } from './types';
+
+/**
+ * Mirrors `vault::MAX_HARVEST_BATCH`. The contract clamps to this internally; the SDK uses it as
+ * the default so a bare `harvest()` performs exactly one full, mainnet-safe batch. Keep in sync
+ * with `contracts/vault/src/lib.rs`.
+ */
+export const MAX_HARVEST_BATCH = 3;
 
 export type FixedReceipt = {
   receiptId: number;
@@ -125,8 +132,26 @@ export class VaultClient {
     return this.soroban.write(this.network.contracts.vault, 'redeem', [u64(input.receiptId)], input.signer ?? this.signer);
   }
 
-  async harvest(input: { signer?: SpieldSigner } = {}): Promise<TransactionResult> {
-    return this.soroban.write(this.network.contracts.vault, 'harvest', [], input.signer ?? this.signer);
+  /**
+   * Sweep up to `maxPositions` of the vault's tracked positions, claiming their YT yield and
+   * reinvesting it as fresh PT. Permissionless upkeep.
+   *
+   * The contract clamps `max_positions` to `MAX_HARVEST_BATCH` (3) — the largest batch that fits
+   * every mainnet transaction ceiling — so passing more is harmless but buys nothing; sweeping N
+   * tracked positions takes ceil(N/3) calls. `max_positions` is a required `u32` argument: calling
+   * with no arguments cannot succeed.
+   */
+  async harvest(input: { maxPositions?: number; signer?: SpieldSigner } = {}): Promise<TransactionResult> {
+    const n = input.maxPositions ?? MAX_HARVEST_BATCH;
+    if (!Number.isInteger(n) || n < 1) {
+      throw new SpieldValidationError('maxPositions must be a positive integer.');
+    }
+    return this.soroban.write(
+      this.network.contracts.vault,
+      'harvest',
+      [u32(n)],
+      input.signer ?? this.signer,
+    );
   }
 
   private mapReceipt(receiptId: number, raw: Record<string, unknown>): FixedReceipt {

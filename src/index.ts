@@ -5,6 +5,7 @@ export { FreighterSigner, ManualSigner } from './signer';
 export type { SpieldSigner } from './signer';
 export { fromBaseUnits, tokenAmount, toBaseUnits } from './amount';
 export { fromScalar12 } from './market';
+export { MAX_HARVEST_BATCH } from './vault';
 export * from './errors';
 export type * from './types';
 export type * from './vault';

@@ -222,3 +222,23 @@ describe('MarketClient.sellPt', () => {
     await expect(market.sellPt({ ptIn: '0', minUsdcOut: '0.8' })).rejects.toBeInstanceOf(SpieldValidationError);
   });
 });
+
+// ─── seedPtForApy (opening the pool at the advertised rate) ──────────────────
+
+describe('MarketClient.seedPtForApy', () => {
+  it('reads seed_pt_for_apy with (usdcIn, targetApyBps)', async () => {
+    const rpc = new FakeSoroban(() => 6_958_200_000n);
+    const market = new MarketClient(network, rpc as never);
+    const pt = await market.seedPtForApy({ usdcIn: '100', targetApyBps: 500 });
+    const call = rpc.reads.at(-1);
+    expect(call?.method).toBe('seed_pt_for_apy');
+    expect(call?.args).toHaveLength(2);
+    expect(pt.raw).toBe(6_958_200_000n);
+  });
+
+  it('surfaces 0 when the target is uncalibratable (caller must NOT seed 1:1)', async () => {
+    const rpc = new FakeSoroban(() => 0n);
+    const market = new MarketClient(network, rpc as never);
+    expect((await market.seedPtForApy({ usdcIn: '100', targetApyBps: 50_000 })).raw).toBe(0n);
+  });
+});

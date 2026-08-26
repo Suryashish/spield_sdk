@@ -5,8 +5,9 @@
  *         parseVaultAmount, and validation branches.
  */
 import { describe, expect, it } from 'vitest';
+import { scValToNative, xdr } from '@stellar/stellar-sdk';
 import { SpieldValidationError } from '../../src/errors';
-import { VaultClient, parseVaultAmount } from '../../src/vault';
+import { MAX_HARVEST_BATCH, VaultClient, parseVaultAmount } from '../../src/vault';
 import { testnet } from '../../src/config';
 import { FakeSoroban, testSigner } from '../helpers/fake-soroban';
 
@@ -293,6 +294,37 @@ describe('VaultClient.harvest', () => {
     const { vault, rpc } = makeVault();
     await vault.harvest();
     expect(rpc.writes.at(-1)?.method).toBe('harvest');
+  });
+
+  // Regression: `harvest` used to be called with an empty argument list, but the contract's
+  // signature is `harvest(max_positions: u32)` — every such call reverted on chain. Asserting the
+  // method name alone did not catch it, so assert the ARGUMENTS.
+  it('passes max_positions as a single u32 argument', async () => {
+    const { vault, rpc } = makeVault();
+    await vault.harvest();
+    const args = rpc.writes.at(-1)?.args ?? [];
+    expect(args).toHaveLength(1);
+    expect(scValToNative(args[0] as xdr.ScVal)).toBe(MAX_HARVEST_BATCH);
+    expect((args[0] as xdr.ScVal).switch().name).toBe('scvU32');
+  });
+
+  it('defaults max_positions to the contract clamp', async () => {
+    const { vault, rpc } = makeVault();
+    await vault.harvest();
+    expect(scValToNative(rpc.writes.at(-1)?.args[0] as xdr.ScVal)).toBe(3);
+  });
+
+  it('forwards an explicit maxPositions', async () => {
+    const { vault, rpc } = makeVault();
+    await vault.harvest({ maxPositions: 1 });
+    expect(scValToNative(rpc.writes.at(-1)?.args[0] as xdr.ScVal)).toBe(1);
+  });
+
+  it('rejects a non-positive or non-integer maxPositions', async () => {
+    const { vault } = makeVault();
+    await expect(vault.harvest({ maxPositions: 0 })).rejects.toBeInstanceOf(SpieldValidationError);
+    await expect(vault.harvest({ maxPositions: -1 })).rejects.toBeInstanceOf(SpieldValidationError);
+    await expect(vault.harvest({ maxPositions: 1.5 })).rejects.toBeInstanceOf(SpieldValidationError);
   });
 });
 

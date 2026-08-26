@@ -5,6 +5,7 @@
  *         redeemPt, combineAndRedeem — all branches including error paths.
  */
 import { describe, expect, it } from 'vitest';
+import { scValToNative, xdr } from '@stellar/stellar-sdk';
 import { testnet } from '../../src/config';
 import { WrapperClient } from '../../src/wrapper';
 import { FakeSoroban, testSigner } from '../helpers/fake-soroban';
@@ -190,6 +191,97 @@ describe('WrapperClient.isPaused', () => {
   it('returns true when protocol is paused', async () => {
     const { wrapper } = makeWrapper({ is_paused: true });
     expect(await wrapper.isPaused()).toBe(true);
+  });
+});
+
+// ─── redeemPtBearer (the AMM buyer's exit) ───────────────────────────────────
+
+describe('WrapperClient.redeemPtBearer', () => {
+  it('writes redeem_pt_bearer with (holder, amount)', async () => {
+    const { wrapper, rpc } = makeWrapper();
+    await wrapper.redeemPtBearer({ holder: OWNER, amount: '40' });
+    const call = rpc.writes.at(-1);
+    expect(call?.method).toBe('redeem_pt_bearer');
+    expect(call?.args).toHaveLength(2);
+    expect(scValToNative(call?.args[1] as xdr.ScVal)).toBe(400_000_000n); // 40 USDC, 7 decimals
+  });
+
+  it('rejects a non-positive amount before signing', async () => {
+    const { wrapper } = makeWrapper();
+    await expect(wrapper.redeemPtBearer({ holder: OWNER, amount: '0' })).rejects.toBeTruthy();
+    await expect(wrapper.redeemPtBearer({ holder: OWNER, amount: '-1' })).rejects.toBeTruthy();
+  });
+
+  it('reads the bearer-redeemed total used for PT conservation', async () => {
+    const { wrapper } = makeWrapper({ bearer_redeemed: 500_000_000n });
+    expect((await wrapper.getBearerRedeemed()).raw).toBe(500_000_000n);
+  });
+});
+
+// ─── splitPosition / transferPosition (selling part of a holding) ────────────
+
+describe('WrapperClient.splitPosition', () => {
+  it('writes split_position with (positionId, amount)', async () => {
+    const { wrapper, rpc } = makeWrapper();
+    await wrapper.splitPosition({ positionId: 3, amount: '25' });
+    const call = rpc.writes.at(-1);
+    expect(call?.method).toBe('split_position');
+    expect(call?.args).toHaveLength(2);
+    expect(scValToNative(call?.args[0] as xdr.ScVal)).toBe(3n);
+    expect(scValToNative(call?.args[1] as xdr.ScVal)).toBe(250_000_000n); // 25 USDC, 7 decimals
+  });
+
+  it('rejects a non-positive or unparseable amount before signing', async () => {
+    const { wrapper } = makeWrapper();
+    await expect(wrapper.splitPosition({ positionId: 1, amount: '0' })).rejects.toBeTruthy();
+    await expect(wrapper.splitPosition({ positionId: 1, amount: '-5' })).rejects.toBeTruthy();
+    await expect(wrapper.splitPosition({ positionId: 1, amount: 'abc' })).rejects.toBeTruthy();
+  });
+});
+
+describe('WrapperClient.transferPosition', () => {
+  it('writes transfer_position with (positionId, to)', async () => {
+    const { wrapper, rpc } = makeWrapper();
+    await wrapper.transferPosition({ positionId: 7, to: OWNER });
+    const call = rpc.writes.at(-1);
+    expect(call?.method).toBe('transfer_position');
+    expect(call?.args).toHaveLength(2);
+    expect(scValToNative(call?.args[0] as xdr.ScVal)).toBe(7n);
+  });
+
+  it('supports the split-then-transfer flow as two calls', async () => {
+    const { wrapper, rpc } = makeWrapper();
+    await wrapper.splitPosition({ positionId: 3, amount: '25' });
+    await wrapper.transferPosition({ positionId: 4, to: OWNER });
+    expect(rpc.writes.map((c) => c.method)).toEqual(['split_position', 'transfer_position']);
+  });
+});
+
+describe('WrapperClient.getOpenPositions', () => {
+  it('reads the open-position count backing the dust band', async () => {
+    const { wrapper } = makeWrapper({ open_positions: 5n });
+    expect(await wrapper.getOpenPositions()).toBe(5);
+  });
+});
+
+// ─── maturity rate (the YT yield ceiling) ────────────────────────────────────
+
+describe('WrapperClient maturity rate', () => {
+  it('returns null while the term is still running (nothing pinned yet)', async () => {
+    const { wrapper } = makeWrapper({ maturity_rate: null });
+    expect(await wrapper.getMaturityRate()).toBeNull();
+  });
+
+  it('returns the pinned ceiling once stamped', async () => {
+    const { wrapper } = makeWrapper({ maturity_rate: 1_124_000_000_000n });
+    expect(await wrapper.getMaturityRate()).toBe(1_124_000_000_000n);
+  });
+
+  it('stampMaturityRate writes with no arguments (the contract takes none)', async () => {
+    const { wrapper, rpc } = makeWrapper();
+    await wrapper.stampMaturityRate();
+    expect(rpc.writes.at(-1)?.method).toBe('stamp_maturity_rate');
+    expect(rpc.writes.at(-1)?.args).toHaveLength(0);
   });
 });
 
