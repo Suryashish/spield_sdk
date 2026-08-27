@@ -135,6 +135,9 @@ const deposit = await spield.vault.deposit({ amount: '100' });
 
 const stats = await spield.vault.getStats();
 const receipts = await spield.vault.getOwnerReceipts({ owner: walletAddress });
+const remaining = receipts[0]
+  ? await spield.vault.getRedeemRemaining({ receiptId: receipts[0].receiptId })
+  : null;
 
 if (receipts[0]?.open && Date.now() >= receipts[0].maturityDate.getTime()) {
   await spield.vault.redeemReceipt({ receiptId: receipts[0].receiptId });
@@ -143,8 +146,10 @@ if (receipts[0]?.open && Date.now() >= receipts[0].maturityDate.getTime()) {
 await spield.vault.harvest();
 ```
 
-The vault quote and receipt payout are USDC-denominated. Its solvency condition is backed by
-fungible PT inventory, and receipt redemption is constant-cost rather than walking old positions.
+The vault quote and receipt payout are USDC-denominated. On the latest contract ABI, redemption is
+resumable: a liquidity-constrained call banks progress in `receipt.collected`, while
+`getRedeemRemaining()` reports what is still owed. The SDK derives the same value from old receipts
+when connected to the currently deployed pre-upgrade Testnet vault.
 
 ## Market, portfolio, and health
 
@@ -152,7 +157,7 @@ fungible PT inventory, and receipt redemption is constant-cost rather than walki
 const stats = await spield.market.getStats();
 const lp = await spield.market.getLpPosition({ owner: walletAddress });
 
-await spield.market.addLiquidity({ ptIn: '10', srIn: '10' });
+await spield.market.addLiquidity({ ptIn: '10', srIn: '10', minShares: '9.9' });
 await spield.market.removeLiquidity({ shares: lp.shares.raw, minPtOut: 0n, minSrOut: 0n });
 
 const portfolio = await spield.portfolio.getPortfolio({ owner: walletAddress });
@@ -162,6 +167,18 @@ const solvency = await spield.protocol.getSolvency();
 
 Raw market routes use SR, not USDC. Quote methods return `available: false` when the on-chain quote
 is zero; this means the pool cannot fill the requested size.
+
+`minShares` is supported by the latest market ABI. The SDK detects the currently deployed older
+market and uses its three-argument liquidity call when `minShares` is zero. A positive bound on an
+old deployment fails before wallet signing with `SpieldConfigurationError`.
+
+## Contract ABI compatibility
+
+The SDK includes the latest source-contract additions: SR/YT/LP/receipt keep-alives, caller-bounded
+LP minting, Blend liquidity state, resumable vault receipt fields, remaining redemption reads, and
+vault surplus reads. As verified on 2026-08-27, the public Testnet SR/market/vault addresses still
+carry the preceding ABI. Read mappings and default liquidity adds remain backward-compatible; new
+write entry points become usable when those contracts are upgraded on chain.
 
 ## Custom deployments
 

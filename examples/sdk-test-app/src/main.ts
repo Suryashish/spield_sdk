@@ -76,6 +76,7 @@ const fields = {
   token: (): Field => ({ key: 'token', label: 'Token', value: 'USDC', kind: 'select', options: ['USDC', 'SR', 'PT', 'YT'] }),
   rawShares: (): Field => ({ key: 'rawShares', label: 'Raw SR shares', value: '10000000' }),
   rawRate: (): Field => ({ key: 'rawRate', label: 'Raw scalar-12 rate', value: '1000000000000' }),
+  minShares: (): Field => ({ key: 'minShares', label: 'Min LP shares', value: '0', hint: 'Positive values require the latest market ABI; 0 remains compatible with the deployed market.' }),
 };
 
 const actions: Action[] = [
@@ -91,6 +92,12 @@ const actions: Action[] = [
   { group: 'SR', title: 'Redeem SR → USDC', method: 'sr.redeem()', mode: 'WRITE', fields: [fields.shares(), fields.receiver(), fields.minUnderlyingOut()], run: (v) => current().sr.redeem({ shares: v.shares, receiver: v.receiver || undefined, minUnderlyingOut: v.minUnderlyingOut }) },
   { group: 'SR', title: 'Partial redeem', method: 'sr.redeemPartial()', mode: 'WRITE', fields: [fields.shares(), fields.receiver(), fields.minUnderlyingOut()], note: 'Useful during an underlying liquidity crunch; the contract clamps the exit.', run: (v) => current().sr.redeemPartial({ shares: v.shares, receiver: v.receiver || undefined, minUnderlyingOut: v.minUnderlyingOut }) },
   { group: 'SR', title: 'Sync rate', method: 'sr.syncRate()', mode: 'WRITE', note: 'Permissionless rate high-water update; moves no user funds.', run: () => current().sr.syncRate() },
+  { group: 'SR', title: 'Keep SR balance alive', method: 'sr.bumpHolder()', mode: 'WRITE', fields: [fields.owner()], note: 'Latest contract ABI only. Permissionless TTL extension; moves no funds.', run: (v) => current().sr.bumpHolder({ owner: owner(v) }) },
+
+  { group: 'Blend strategy', title: 'Strategy state', method: 'strategy.getState()', mode: 'READ', run: () => current().strategy.getState() },
+  { group: 'Blend strategy', title: 'Available liquidity', method: 'strategy.getAvailableLiquidity()', mode: 'READ', run: () => current().strategy.getAvailableLiquidity() },
+  { group: 'Blend strategy', title: 'Rate bound', method: 'strategy.getRateBound()', mode: 'READ', run: () => current().strategy.getRateBound() },
+  { group: 'Blend strategy', title: 'Position value', method: 'strategy.getPositionValue()', mode: 'READ', fields: [fields.shares()], run: (v) => current().strategy.getPositionValue({ shares: v.shares }) },
 
   { group: 'Yield engine / YT', title: 'Yield state', method: 'yield.getState()', mode: 'READ', run: () => current().yield.getState() },
   { group: 'Yield engine / YT', title: 'Yield solvency', method: 'yield.getSolvency()', mode: 'READ', run: () => current().yield.getSolvency() },
@@ -102,6 +109,7 @@ const actions: Action[] = [
   { group: 'Yield engine / YT', title: 'Claim yield to SR', method: 'yield.claimYield()', mode: 'WRITE', run: () => current().yield.claimYield() },
   { group: 'Yield engine / YT', title: 'Transfer YT', method: 'yield.transferYt()', mode: 'WRITE', fields: [fields.receiver(), fields.amount()], note: 'The engine settles both holders’ interest before transfer.', run: (v) => current().yield.transferYt({ to: v.receiver, amount: v.amount }) },
   { group: 'Yield engine / YT', title: 'Stamp expiry index', method: 'yield.stampExpiryIndex()', mode: 'WRITE', note: 'Permissionless; only succeeds at/after expiry.', run: () => current().yield.stampExpiryIndex() },
+  { group: 'Yield engine / YT', title: 'Keep YT holder alive', method: 'yield.bumpHolder()', mode: 'WRITE', fields: [fields.owner()], note: 'The latest ABI extends both the YT balance and interest-record TTL.', run: (v) => current().yield.bumpHolder({ owner: owner(v) }) },
 
   { group: 'PT / SR market', title: 'Market stats', method: 'market.getStats()', mode: 'READ', run: () => current().market.getStats() },
   { group: 'PT / SR market', title: 'LP position', method: 'market.getLpPosition()', mode: 'READ', fields: [fields.owner()], run: (v) => current().market.getLpPosition({ owner: owner(v) }) },
@@ -113,16 +121,20 @@ const actions: Action[] = [
   { group: 'PT / SR market', title: 'Sell PT for SR', method: 'market.sellPt()', mode: 'WRITE', fields: [fields.ptIn(), fields.minSrOut(), fields.deadline()], run: (v) => current().market.sellPt({ ptIn: v.ptIn, minSrOut: v.minSrOut, deadlineLedger: integer(v.deadlineLedger) }) },
   { group: 'PT / SR market', title: 'Buy exact YT', method: 'market.buyYt()', mode: 'WRITE', fields: [fields.ytOut(), fields.maxSrIn(), fields.deadline()], note: 'Blank max SR uses the SDK’s live-safe 3% pad and automatic refund behavior.', run: (v) => current().market.buyYt({ ytOut: v.ytOut, maxSrIn: optionalAmount(v.maxSrIn), deadlineLedger: integer(v.deadlineLedger) }) },
   { group: 'PT / SR market', title: 'Sell YT for SR', method: 'market.sellYt()', mode: 'WRITE', fields: [fields.ytIn(), fields.minSrOut(), fields.deadline()], run: (v) => current().market.sellYt({ ytIn: v.ytIn, minSrOut: v.minSrOut, deadlineLedger: integer(v.deadlineLedger) }) },
-  { group: 'PT / SR market', title: 'Add liquidity', method: 'market.addLiquidity()', mode: 'WRITE', fields: [fields.ptIn(), fields.srIn()], run: (v) => current().market.addLiquidity({ ptIn: v.ptIn, srIn: v.srIn }) },
+  { group: 'PT / SR market', title: 'Add liquidity', method: 'market.addLiquidity()', mode: 'WRITE', fields: [fields.ptIn(), fields.srIn(), fields.minShares()], run: (v) => current().market.addLiquidity({ ptIn: v.ptIn, srIn: v.srIn, minShares: v.minShares }) },
   { group: 'PT / SR market', title: 'Remove liquidity', method: 'market.removeLiquidity()', mode: 'WRITE', fields: [fields.shares(), fields.minPtOut(), fields.minSrOut()], run: (v) => current().market.removeLiquidity({ shares: v.shares, minPtOut: v.minPtOut, minSrOut: v.minSrOut }) },
+  { group: 'PT / SR market', title: 'Keep LP position alive', method: 'market.bumpLp()', mode: 'WRITE', fields: [fields.owner()], note: 'Latest market ABI only. Permissionless TTL extension.', run: (v) => current().market.bumpLp({ owner: owner(v) }) },
 
   { group: 'Fixed-rate vault', title: 'Vault stats', method: 'vault.getStats()', mode: 'READ', run: () => current().vault.getStats() },
   { group: 'Fixed-rate vault', title: 'Fixed-rate quote', method: 'vault.quoteFixedRate()', mode: 'READ', fields: [fields.amount('100')], run: (v) => current().vault.quoteFixedRate({ amount: v.amount }) },
   { group: 'Fixed-rate vault', title: 'Get receipt', method: 'vault.getReceipt()', mode: 'READ', fields: [fields.receipt()], run: (v) => current().vault.getReceipt({ receiptId: integer(v.receiptId) }) },
+  { group: 'Fixed-rate vault', title: 'Receipt remaining', method: 'vault.getRedeemRemaining()', mode: 'READ', fields: [fields.receipt()], note: 'Uses redeem_remaining on the latest ABI and derives it from the receipt on the deployed old ABI.', run: (v) => current().vault.getRedeemRemaining({ receiptId: integer(v.receiptId) }) },
+  { group: 'Fixed-rate vault', title: 'Vault surplus', method: 'vault.getSurplus()', mode: 'READ', note: 'Returns null until the latest vault ABI is deployed.', run: () => current().vault.getSurplus() },
   { group: 'Fixed-rate vault', title: 'Owner receipts', method: 'vault.getOwnerReceipts()', mode: 'READ', fields: [fields.owner(), fields.scan()], run: (v) => current().vault.getOwnerReceipts({ owner: owner(v), maxScan: integer(v.maxScan, 20) }) },
   { group: 'Fixed-rate vault', title: 'Deposit USDC', method: 'vault.deposit()', mode: 'WRITE', fields: [fields.amount()], run: (v) => current().vault.deposit({ amount: v.amount }) },
   { group: 'Fixed-rate vault', title: 'Redeem receipt', method: 'vault.redeemReceipt()', mode: 'WRITE', fields: [fields.receipt()], run: (v) => current().vault.redeemReceipt({ receiptId: integer(v.receiptId) }) },
   { group: 'Fixed-rate vault', title: 'Harvest vault yield', method: 'vault.harvest()', mode: 'WRITE', note: 'Permissionless upkeep. The v2 ABI takes no arguments.', run: () => current().vault.harvest() },
+  { group: 'Fixed-rate vault', title: 'Keep receipt alive', method: 'vault.bumpReceipt()', mode: 'WRITE', fields: [fields.receipt()], note: 'Permissionless TTL extension.', run: (v) => current().vault.bumpReceipt({ receiptId: integer(v.receiptId) }) },
 
   { group: 'USDC router', title: 'Quote buy PT', method: 'router.quoteBuyPt()', mode: 'READ', fields: [fields.usdcIn()], run: (v) => current().router.quoteBuyPt({ usdcIn: v.usdcIn }) },
   { group: 'USDC router', title: 'Quote buy YT', method: 'router.quoteBuyYt()', mode: 'READ', fields: [fields.ytOut()], run: (v) => current().router.quoteBuyYt({ ytOut: v.ytOut }) },

@@ -1,4 +1,5 @@
 import { assertPositiveAmount, tokenAmount } from './amount';
+import { BlendStrategyClient } from './blend-strategy';
 import type { SpieldNetworkConfig } from './config';
 import { HorizonClient } from './horizon';
 import type { SpieldSigner } from './signer';
@@ -21,6 +22,7 @@ export type TwoStepTransactionResult = {
 /** Current SR-based Spield protocol namespace. */
 export class SpieldV2Client {
   readonly sr: StandardizedReturnClient;
+  readonly strategy: BlendStrategyClient;
   readonly yield: YieldEngineClient;
   readonly market: SrMarketClient;
   readonly vault: SrVaultClient;
@@ -36,13 +38,14 @@ export class SpieldV2Client {
     private readonly signer?: SpieldSigner,
   ) {
     this.sr = new StandardizedReturnClient(network, soroban, signer);
+    this.strategy = new BlendStrategyClient(network, soroban);
     this.yield = new YieldEngineClient(network, soroban, signer);
     this.market = new SrMarketClient(network, soroban, signer);
     this.vault = new SrVaultClient(network, soroban, signer);
     this.router = new SrRouterClient(network, soroban, signer);
     this.tokens = new SrTokensClient(network, soroban, horizon, signer);
     this.portfolio = new SrPortfolioClient(this.tokens, this.sr, this.yield, this.market, this.vault, network.decimals);
-    this.protocol = new SrProtocolClient(this.sr, this.yield, this.market, this.vault);
+    this.protocol = new SrProtocolClient(this.sr, this.strategy, this.yield, this.market, this.vault);
   }
 
   /** All-in USDC cost for an exact YT face amount, using the deployed two-step route. */

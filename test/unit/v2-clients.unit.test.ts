@@ -1,6 +1,7 @@
 import { scValToNative } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 import { mainnetPreview, testnet } from '../../src/config';
+import { BlendStrategyClient } from '../../src/blend-strategy';
 import { SpieldConfigurationError, SpieldValidationError } from '../../src/errors';
 import { SrMarketClient, YT_MAX_IN_PAD_BPS } from '../../src/sr-market';
 import { StandardizedReturnClient } from '../../src/sr';
@@ -22,6 +23,12 @@ const responses: Record<string, unknown> = {
   preview_redeem: 10_550_000n,
   balance: 10_000_000n,
   assets_of: 10_550_000n,
+  current_rate: 1_055_000_000_000n,
+  available_liquidity: 383_689_264_799n,
+  rate_bound: [1_054_000_000_000n, 1_787_700_000n, 1_000n],
+  position_value: 10_550_000n,
+  underlying: 'CUSDC',
+  pool: 'CBLEND',
   is_paused: false,
   solvency: [600_000_000n, 590_000_000n, 10_000_000n],
   total_py: 500_000_000n,
@@ -53,8 +60,11 @@ const responses: Record<string, unknown> = {
     rate_bps: 500n,
     maturity: expiry,
     open_receipts: 1n,
+    total_collected: 20_000_000n,
   },
-  get_receipt: { owner, principal: 100_000_000n, payout: 101_231_770n, rate_bps: 500n, maturity: expiry, open: true },
+  get_receipt: { owner, principal: 100_000_000n, payout: 101_231_770n, rate_bps: 500n, maturity: expiry, open: true, collected: 20_000_000n },
+  redeem_remaining: 81_231_770n,
+  surplus: [10_000_000n, 20_000_000n, 30_000_000n],
 };
 
 const makeRpc = (overrides: Record<string, unknown> = {}) => {
@@ -83,11 +93,23 @@ describe('StandardizedReturnClient', () => {
     await sr.redeemPartial({ shares: '0.5', minUnderlyingOut: 0n });
     expect(rpc.writes.at(-1)?.method).toBe('redeem_partial');
     expect(nativeArgs(rpc)).toEqual([owner, owner, 5_000_000n, 0n]);
+    await sr.bumpHolder({ owner });
+    expect(rpc.writes.at(-1)?.method).toBe('bump_holder');
   });
 
   it('fails clearly when v2 is not configured', async () => {
     const sr = new StandardizedReturnClient(mainnetPreview(), makeRpc() as never);
     await expect(sr.getExchangeRate()).rejects.toBeInstanceOf(SpieldConfigurationError);
+  });
+});
+
+describe('BlendStrategyClient', () => {
+  it('maps the live Blend liquidity ceiling and rate guard', async () => {
+    const strategy = new BlendStrategyClient(network, makeRpc() as never);
+    const state = await strategy.getState();
+    expect(state.availableLiquidity.raw).toBe(383_689_264_799n);
+    expect(state.rateBound.maxAprBps).toBe(1_000);
+    expect(state.underlying).toBe('CUSDC');
   });
 });
 
@@ -111,7 +133,10 @@ describe('YieldEngineClient', () => {
     await engine.redeemPy({ amount: '1' });
     await engine.transferYt({ to: owner, amount: '0.5' });
     await engine.claimYield();
-    expect(rpc.writes.map((call) => call.method)).toEqual(['mint_py', 'redeem_py', 'transfer', 'redeem_due_interest']);
+    await engine.bumpHolder({ owner });
+    expect(rpc.writes.map((call) => call.method)).toEqual([
+      'mint_py', 'redeem_py', 'transfer', 'redeem_due_interest', 'bump_holder',
+    ]);
   });
 });
 
@@ -146,6 +171,30 @@ describe('SrMarketClient', () => {
     await expect(market.buyPt({ srIn: '1', minPtOut: 0n })).resolves.toBeTruthy();
     await expect(market.buyPt({ srIn: 0n })).rejects.toBeInstanceOf(SpieldValidationError);
   });
+
+  it('uses min_shares on the latest liquidity ABI and exposes LP keep-alive', async () => {
+    const rpc = makeRpc();
+    const market = new SrMarketClient(network, rpc as never, testSigner(owner));
+    await market.addLiquidity({ ptIn: '1', srIn: '1', minShares: '0.9' });
+    expect(nativeArgs(rpc)).toEqual([owner, 10_000_000n, 10_000_000n, 9_000_000n]);
+    await market.bumpLp({ owner });
+    expect(rpc.writes.at(-1)?.method).toBe('bump_lp');
+  });
+
+  it('falls back to the deployed old liquidity ABI only when minShares is zero', async () => {
+    const rpc = makeRpc({ bump_lp: new Error('unknown function') });
+    const originalRead = rpc.read.bind(rpc);
+    rpc.read = async <T>(contract: string, method: string, args: unknown[] = []) => {
+      if (method === 'bump_lp') throw new Error('unknown function');
+      return originalRead<T>(contract, method, args);
+    };
+    const market = new SrMarketClient(network, rpc as never, testSigner(owner));
+    await market.addLiquidity({ ptIn: '1', srIn: '1' });
+    expect(nativeArgs(rpc)).toEqual([owner, 10_000_000n, 10_000_000n]);
+    const second = new SrMarketClient(network, rpc as never, testSigner(owner));
+    await expect(second.addLiquidity({ ptIn: '1', srIn: '1', minShares: '0.9' }))
+      .rejects.toBeInstanceOf(SpieldConfigurationError);
+  });
 });
 
 describe('SrVaultClient', () => {
@@ -153,8 +202,36 @@ describe('SrVaultClient', () => {
     const vault = new SrVaultClient(network, makeRpc() as never);
     const [stats, quote] = await Promise.all([vault.getStats(), vault.quoteFixedRate({ amount: '10' })]);
     expect(stats.openReceipts).toBe(1);
+    expect(stats.totalCollected.raw).toBe(20_000_000n);
     expect(stats.couponCapacity.raw).toBe(498_768_228n);
     expect(quote.ratePct).toBe(5);
+  });
+
+  it('maps resumable receipt progress, surplus, and keep-alive methods', async () => {
+    const rpc = makeRpc();
+    const vault = new SrVaultClient(network, rpc as never, testSigner(owner));
+    const [receipt, remaining, surplus] = await Promise.all([
+      vault.getReceipt({ receiptId: 0 }),
+      vault.getRedeemRemaining({ receiptId: 0 }),
+      vault.getSurplus(),
+    ]);
+    expect(receipt?.collected.raw).toBe(20_000_000n);
+    expect(receipt?.remaining.raw).toBe(81_231_770n);
+    expect(remaining.raw).toBe(81_231_770n);
+    expect(surplus?.usdc.raw).toBe(30_000_000n);
+    await vault.bumpReceipt({ receiptId: 0 });
+    expect(rpc.writes.at(-1)?.method).toBe('bump_receipt');
+  });
+
+  it('derives remaining receipt value when the deployed vault lacks redeem_remaining', async () => {
+    const rpc = makeRpc();
+    const originalRead = rpc.read.bind(rpc);
+    rpc.read = async <T>(contract: string, method: string, args: unknown[] = []) => {
+      if (method === 'redeem_remaining') throw new Error('unknown function');
+      return originalRead<T>(contract, method, args);
+    };
+    const vault = new SrVaultClient(network, rpc as never);
+    expect((await vault.getRedeemRemaining({ receiptId: 0 })).raw).toBe(81_231_770n);
   });
 
   it('calls harvest with no arguments, matching srvault', async () => {

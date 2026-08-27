@@ -142,4 +142,15 @@ export class StandardizedReturnClient {
   syncRate(input: { signer?: SpieldSigner } = {}): Promise<TransactionResult> {
     return this.soroban.write(this.contract, 'sync_rate', [], input.signer ?? this.signer);
   }
+
+  /** Permissionless keep-alive for an SR holder's persistent balance entry. */
+  bumpHolder(input: { owner?: string; signer?: SpieldSigner } = {}): Promise<TransactionResult> {
+    const signer = input.signer ?? this.signer;
+    return signerAddress(signer).then((signerOwner) => this.soroban.write(
+      this.contract,
+      'bump_holder',
+      [addr(input.owner ?? signerOwner)],
+      signer,
+    ));
+  }
 }

@@ -17,6 +17,8 @@ export { SpieldV2Client } from './v2-client';
 export type * from './v2-client';
 export { StandardizedReturnClient, SCALAR_12 } from './sr';
 export type * from './sr';
+export { BlendStrategyClient } from './blend-strategy';
+export type * from './blend-strategy';
 export { YieldEngineClient } from './yield-engine';
 export type * from './yield-engine';
 export { SrMarketClient, YT_MAX_IN_PAD_BPS } from './sr-market';

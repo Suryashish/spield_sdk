@@ -1,5 +1,6 @@
 import { assertNonNegativeAmount, assertPositiveAmount, tokenAmount } from './amount';
 import type { SpieldNetworkConfig } from './config';
+import { SpieldConfigurationError } from './errors';
 import type { SpieldSigner } from './signer';
 import { SCALAR_12 } from './sr';
 import { addr, i128, toBig, toNum, u32, type SorobanClient } from './soroban';
@@ -34,6 +35,8 @@ export type SrLpPosition = {
 
 /** Client for the current PT/SR AMM and its YT routes. */
 export class SrMarketClient {
+  private latestLiquidityAbi: Promise<boolean> | undefined;
+
   constructor(
     private readonly network: SpieldNetworkConfig,
     private readonly soroban: SorobanClient,
@@ -192,15 +195,27 @@ export class SrMarketClient {
   async addLiquidity(input: {
     ptIn: string | number | bigint;
     srIn: string | number | bigint;
+    /** Minimum LP shares accepted. Positive values opt into the new caller-controlled tolerance. */
+    minShares?: string | number | bigint;
     signer?: SpieldSigner;
   }): Promise<TransactionResult> {
     const signer = input.signer ?? this.signer;
     const owner = await signerAddress(signer);
-    return this.soroban.write(this.contract, 'add_liquidity', [
+    const minShares = assertNonNegativeAmount(input.minShares ?? 0n, this.network.decimals);
+    const args = [
       addr(owner),
       i128(assertPositiveAmount(input.ptIn, this.network.decimals)),
       i128(assertPositiveAmount(input.srIn, this.network.decimals)),
-    ], signer);
+    ];
+    if (await this.supportsLatestLiquidityAbi(owner)) {
+      return this.soroban.write(this.contract, 'add_liquidity', [...args, i128(minShares)], signer);
+    }
+    if (minShares > 0n) {
+      throw new SpieldConfigurationError(
+        'This market deployment predates addLiquidity.minShares; use minShares=0 or upgrade the market contract.',
+      );
+    }
+    return this.soroban.write(this.contract, 'add_liquidity', args, signer);
   }
 
   async removeLiquidity(input: {
@@ -217,5 +232,19 @@ export class SrMarketClient {
       i128(assertNonNegativeAmount(input.minPtOut ?? 0n, this.network.decimals)),
       i128(assertNonNegativeAmount(input.minSrOut ?? 0n, this.network.decimals)),
     ], signer);
+  }
+
+  /** Permissionless keep-alive for an LP share entry. */
+  async bumpLp(input: { owner?: string; signer?: SpieldSigner } = {}): Promise<TransactionResult> {
+    const signer = input.signer ?? this.signer;
+    const signerOwner = await signerAddress(signer);
+    return this.soroban.write(this.contract, 'bump_lp', [addr(input.owner ?? signerOwner)], signer);
+  }
+
+  private supportsLatestLiquidityAbi(owner: string): Promise<boolean> {
+    this.latestLiquidityAbi ??= this.soroban
+      .read(this.contract, 'bump_lp', [addr(owner)])
+      .then(() => true, () => false);
+    return this.latestLiquidityAbi;
   }
 }

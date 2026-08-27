@@ -153,4 +153,11 @@ export class YieldEngineClient {
   stampExpiryIndex(input: { signer?: SpieldSigner } = {}): Promise<TransactionResult> {
     return this.soroban.write(this.contract, 'stamp_expiry_index', [], input.signer ?? this.signer);
   }
+
+  /** Keep both a holder's YT balance and interest entries alive. Permissionless on the latest ABI. */
+  async bumpHolder(input: { owner?: string; signer?: SpieldSigner } = {}): Promise<TransactionResult> {
+    const signer = input.signer ?? this.signer;
+    const signerOwner = await signerAddress(signer);
+    return this.soroban.write(this.contract, 'bump_holder', [addr(input.owner ?? signerOwner)], signer);
+  }
 }

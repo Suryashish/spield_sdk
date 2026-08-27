@@ -22,9 +22,10 @@ await client.current.router.buyPt({ usdcIn: '100' });
 ## Current protocol model
 
 - `current.sr`: wrap USDC into yield-bearing SR shares; unwrap fully or partially
+- `current.strategy`: Blend rate guard, position value, and currently withdrawable liquidity
 - `current.yield`: mint/redeem PT+YT, read/claim interest, transfer YT
 - `current.market`: PT/SR quotes, PT and YT trades, liquidity
-- `current.vault`: fixed-rate USDC quotes, receipts, deposit, redeem, harvest
+- `current.vault`: fixed-rate quotes, resumable receipt progress, surplus, deposit, redeem, harvest
 - `current.router`: supported one-transaction USDC routes for PT, redemption, and yield claims
 - `current.tokens`: USDC/SR/PT/YT balances and the one required PT trustline
 - `current.portfolio`: wallet-wide v2 balances, interest, LP position, and vault receipts
@@ -53,8 +54,8 @@ pnpm run test:package
 pnpm run test:e2e:testnet
 ```
 
-The Testnet read suite validates SR, yield-engine solvency, PT/SR reserves and prices, vault backing,
-and router quotes against the checked-in live deployment. The write smoke test is skipped unless a
+The Testnet read suite validates SR, Blend liquidity, yield-engine solvency, PT/SR reserves and
+prices, vault backing, and router quotes against the checked-in live deployment. The write smoke test is skipped unless a
 disposable funded `SPIELD_E2E_SECRET` is provided; it only creates/verifies the v2 PT trustline.
 
 ## Manual SDK test app
@@ -67,5 +68,6 @@ pnpm --dir examples/sdk-test-app install
 pnpm demo
 ```
 
-Reads work without a wallet. Writing requires Freighter and a disposable funded Testnet account.
+Reads work without a wallet. Writing uses the same multi-wallet connector as the Protocol frontend
+and requires a disposable funded Testnet account.
 See [the demo README](./examples/sdk-test-app/README.md) for details.

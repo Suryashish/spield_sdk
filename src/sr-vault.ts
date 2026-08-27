@@ -18,6 +18,8 @@ export type SrVaultStats = {
   ptInventory: TokenAmount;
   ytInventory: TokenAmount;
   totalLiability: TokenAmount;
+  /** USDC banked for open receipts during resumable redemptions. */
+  totalCollected: TokenAmount;
   couponCapacity: TokenAmount;
   rateBps: number;
   ratePct: number;
@@ -37,6 +39,15 @@ export type SrVaultReceipt = {
   maturity: number;
   maturityDate: Date;
   open: boolean;
+  /** USDC already secured for this receipt during an earlier partial redemption. */
+  collected: TokenAmount;
+  remaining: TokenAmount;
+};
+
+export type SrVaultSurplus = {
+  sr: TokenAmount;
+  yt: TokenAmount;
+  usdc: TokenAmount;
 };
 
 /** Fixed-rate USDC vault backed by v2 bearer PT inventory. */
@@ -76,6 +87,7 @@ export class SrVaultClient {
       ptInventory: tokenAmount(toBig(raw.pt_inventory), 'PT', this.network.decimals),
       ytInventory: tokenAmount(toBig(raw.yt_inventory), 'YT', this.network.decimals),
       totalLiability: tokenAmount(toBig(raw.total_liability), 'USDC', this.network.decimals),
+      totalCollected: tokenAmount(toBig(raw.total_collected), 'USDC', this.network.decimals),
       couponCapacity: tokenAmount(toBig(raw.coupon_capacity), 'PT', this.network.decimals),
       rateBps,
       ratePct: rateBps / 100,
@@ -94,16 +106,20 @@ export class SrVaultClient {
       const raw = await this.soroban.read<Record<string, unknown>>(this.contract, 'get_receipt', [u64(input.receiptId)]);
       const maturity = toNum(raw.maturity);
       const rateBps = toNum(raw.rate_bps);
+      const payout = toBig(raw.payout);
+      const collected = toBig(raw.collected);
       return {
         receiptId: input.receiptId,
         owner: String(raw.owner),
         principal: tokenAmount(toBig(raw.principal), 'USDC', this.network.decimals),
-        payout: tokenAmount(toBig(raw.payout), 'USDC', this.network.decimals),
+        payout: tokenAmount(payout, 'USDC', this.network.decimals),
         rateBps,
         ratePct: rateBps / 100,
         maturity,
         maturityDate: new Date(maturity * 1000),
         open: Boolean(raw.open),
+        collected: tokenAmount(collected, 'USDC', this.network.decimals),
+        remaining: tokenAmount(payout > collected ? payout - collected : 0n, 'USDC', this.network.decimals),
       };
     } catch {
       return null;
@@ -144,8 +160,47 @@ export class SrVaultClient {
     return this.soroban.write(this.contract, 'redeem', [u64(input.receiptId)], input.signer ?? this.signer);
   }
 
+  /** Remaining USDC owed before a receipt can close. Falls back to receipt data on the old ABI. */
+  async getRedeemRemaining(input: { receiptId: number }): Promise<TokenAmount> {
+    this.assertReceiptId(input.receiptId);
+    try {
+      const raw = await this.soroban.read(this.contract, 'redeem_remaining', [u64(input.receiptId)]);
+      return tokenAmount(toBig(raw), 'USDC', this.network.decimals);
+    } catch {
+      const receipt = await this.getReceipt(input);
+      return tokenAmount(receipt?.remaining.raw ?? 0n, 'USDC', this.network.decimals);
+    }
+  }
+
+  /** Read surplus SR, YT and USDC that the latest vault ABI can release after expiry. */
+  async getSurplus(): Promise<SrVaultSurplus | null> {
+    try {
+      const tuple = await this.soroban.read<unknown[]>(this.contract, 'surplus');
+      const [sr, yt, usdc] = tuple ?? [];
+      return {
+        sr: tokenAmount(toBig(sr), 'SR', this.network.decimals),
+        yt: tokenAmount(toBig(yt), 'YT', this.network.decimals),
+        usdc: tokenAmount(toBig(usdc), 'USDC', this.network.decimals),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Permissionless keep-alive for a long-dated vault receipt. */
+  bumpReceipt(input: { receiptId: number; signer?: SpieldSigner }): Promise<TransactionResult> {
+    this.assertReceiptId(input.receiptId);
+    return this.soroban.write(this.contract, 'bump_receipt', [u64(input.receiptId)], input.signer ?? this.signer);
+  }
+
   /** Permissionless claim and reinvestment of the vault's YT yield. */
   harvest(input: { signer?: SpieldSigner } = {}): Promise<TransactionResult> {
     return this.soroban.write(this.contract, 'harvest', [], input.signer ?? this.signer);
+  }
+
+  private assertReceiptId(receiptId: number) {
+    if (!Number.isSafeInteger(receiptId) || receiptId < 0) {
+      throw new SpieldValidationError('receiptId must be a non-negative safe integer.');
+    }
   }
 }
