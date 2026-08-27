@@ -81,7 +81,27 @@ describe('StandardizedReturnClient', () => {
     expect(state.exchangeRateNumber).toBeCloseTo(1.055);
     expect(state.totalAssets.formatted).toBe('10.55');
     expect(state.maxRedeemable).toBeNull();
+    expect(state.depositCap?.formatted).toBe('100');
     expect(state.depositHeadroom?.formatted).toBe('90');
+    expect(state.depositCapReached).toBe(false);
+  });
+
+  it('distinguishes a reached deposit cap from an uncapped deployment', async () => {
+    const capped = new StandardizedReturnClient(
+      network,
+      makeRpc({ deposit_cap: 1_000_000_000n, deposit_headroom: 0n }) as never,
+    );
+    const uncapped = new StandardizedReturnClient(
+      network,
+      makeRpc({ deposit_cap: 0n, deposit_headroom: (1n << 127n) - 1n }) as never,
+    );
+
+    const [cappedState, uncappedState] = await Promise.all([capped.getState(), uncapped.getState()]);
+    expect(cappedState.depositCapReached).toBe(true);
+    expect(cappedState.depositHeadroom?.raw).toBe(0n);
+    expect(uncappedState.depositCapReached).toBe(false);
+    expect(uncappedState.depositCap).toBeNull();
+    expect(uncappedState.depositHeadroom).toBeNull();
   });
 
   it('writes the exact v2 deposit and partial-redeem signatures and accepts zero floors', async () => {

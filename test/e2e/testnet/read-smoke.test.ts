@@ -17,6 +17,9 @@ describe('Testnet read smoke', () => {
     ]);
     expect(sr.exchangeRate).toBeGreaterThanOrEqual(1_000_000_000_000n);
     expect(sr.totalAssets.raw).toBeGreaterThan(0n);
+    expect(sr.depositCap?.raw).toBe(1_000_000_000n);
+    expect(sr.depositHeadroom?.raw).toBe(0n);
+    expect(sr.depositCapReached).toBe(true);
     expect(strategy.currentRate).toBeGreaterThanOrEqual(sr.exchangeRate);
     expect(strategy.availableLiquidity.raw).toBeGreaterThanOrEqual(0n);
     expect(strategy.underlying).toBe(testnet().v2?.contracts.usdc);

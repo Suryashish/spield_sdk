@@ -65,6 +65,10 @@ await spield.sr.redeem({ shares: balance.raw, minUnderlyingOut: 0n });
 During a Blend liquidity crunch, query `getState().maxRedeemable` and use `redeemPartial()` so the
 available portion can exit while the rest remains held.
 
+`getState()` also reports `depositCap`, `depositHeadroom`, and `depositCapReached`. A reached cap
+blocks new deposits only; it does not block `redeem()` or `redeemPartial()`. The live Testnet cap is
+currently 100 USDC and is below its existing TVL, so `depositCapReached` is expected to be `true`.
+
 ## PT and YT engine
 
 ```ts

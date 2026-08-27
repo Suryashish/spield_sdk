@@ -15,6 +15,8 @@ export type SrState = {
   maxRedeemable: TokenAmount | null;
   depositCap: TokenAmount | null;
   depositHeadroom: TokenAmount | null;
+  /** True when the configured TVL cap, rather than a pause, blocks every new deposit. */
+  depositCapReached: boolean;
   paused: boolean;
 };
 
@@ -86,6 +88,7 @@ export class StandardizedReturnClient {
       maxRedeemable: max === (1n << 127n) - 1n ? null : tokenAmount(max, 'SR', this.network.decimals),
       depositCap: cap === 0n ? null : tokenAmount(cap, 'USDC', this.network.decimals),
       depositHeadroom: cap === 0n ? null : tokenAmount(headroom, 'USDC', this.network.decimals),
+      depositCapReached: cap > 0n && headroom === 0n,
       paused,
     };
   }

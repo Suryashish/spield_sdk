@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Track the Testnet SR deposit-cap rollout with `SrState.depositCapReached`, while preserving the
+  existing typed cap and headroom amounts.
+- Verify the live 100 USDC cap and zero headroom without treating the cap as a withdrawal pause.
+
 ## 0.3.0
 
 - Integrate the 2026-08-27 contract-source changes: Blend strategy reads, holder/LP/receipt
