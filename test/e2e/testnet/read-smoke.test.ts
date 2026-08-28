@@ -17,9 +17,12 @@ describe('Testnet read smoke', () => {
     ]);
     expect(sr.exchangeRate).toBeGreaterThanOrEqual(1_000_000_000_000n);
     expect(sr.totalAssets.raw).toBeGreaterThan(0n);
+    // The cap itself is a deployment constant; headroom moves with every deposit, so assert the
+    // invariant that ties them together rather than pinning a value that drifts under us.
     expect(sr.depositCap?.raw).toBe(1_000_000_000n);
-    expect(sr.depositHeadroom?.raw).toBe(0n);
-    expect(sr.depositCapReached).toBe(true);
+    expect(sr.depositHeadroom!.raw).toBeGreaterThanOrEqual(0n);
+    expect(sr.depositHeadroom!.raw).toBeLessThanOrEqual(sr.depositCap!.raw);
+    expect(sr.depositCapReached).toBe(sr.depositHeadroom!.raw === 0n);
     expect(strategy.currentRate).toBeGreaterThanOrEqual(sr.exchangeRate);
     expect(strategy.availableLiquidity.raw).toBeGreaterThanOrEqual(0n);
     expect(strategy.underlying).toBe(testnet().v2?.contracts.usdc);

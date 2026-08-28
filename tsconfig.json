@@ -18,5 +18,6 @@
     },
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src", "test", "examples/*/src"]
+  "include": ["src", "test", "examples/*/src"],
+  "exclude": ["examples/sdk-test-app"]
 }

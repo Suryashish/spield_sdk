@@ -18,8 +18,7 @@
     "README.md",
     "USAGE.md",
     "CHANGELOG.md",
-    "RELEASE.md",
-    "LICENSE"
+    "RELEASE.md"
   ],
   "sideEffects": false,
   "scripts": {
@@ -43,11 +42,8 @@
     "fixed-rate",
     "yield"
   ],
-  "license": "MIT",
   "dependencies": {
-    "@spield/sdk": "link:../../../.local/share/pnpm/global/5/node_modules/@spield/sdk",
-    "@stellar/stellar-sdk": "^13.1.0",
-    "dotenv": "^17.4.2"
+    "@stellar/stellar-sdk": "^13.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
