@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0
+
+Breaking. The SDK now targets only the SR-based (v2) contracts on Testnet.
+
+- Remove the legacy v1 protocol: the `wrapper`, `vault`, `market`, `tokens`, `portfolio` and
+  `protocol` clients, their config addresses, and the PT+YT dual-trustline path. YT is a contract
+  token issued by the yield engine and never needed a trustline.
+- Promote the protocol namespaces to the client itself: `client.sr`, `client.yield`, `client.market`
+  and friends replace `client.current.*` / `client.v2.*`, which are gone along with `SpieldV2Client`.
+- Flatten the network config: the former `v2.contracts` / `v2.assets` are now `contracts` / `assets`,
+  so `SpieldV2NetworkConfig` and the `requireV2` guard are no longer needed.
+- Remove `mainnetPreview()`. The SDK ships Testnet only; use `customNetwork()` for anything else.
+- Map contract errors from `contracts/shared/src/errors.rs` instead of guessing from message text.
+  A failed `sr.deposit` previously reported "The wallet needs PT and YT trustlines before receiving
+  minted tokens", which was both v1-shaped and wrong for a USDC wrap; `Error(Contract, #N)` codes
+  such as the deposit cap (#107), slippage floors (#105) and dust (#106) were not surfaced at all.
+- Move `fromScalar12` to `./sr` alongside `SCALAR_12`; it is still exported from the package root.
+- Cover the USDC → SR → PT + YT path in the integration suite, asserting the exact contract,
+  method and argument layout of `sr.deposit` and `yield.mint_py`.
+- Update the six examples and the browser test app to the flat client.
+
 ## Unreleased
 
 - Point the v2 Testnet config at the 2026-08-27 SR redeploy. The SDK was still pinned to the

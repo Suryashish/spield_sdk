@@ -6,7 +6,7 @@
  * utility functions that are used throughout the SDK.
  */
 import { describe, expect, it } from 'vitest';
-import { fromScalar12 } from '../../src/market';
+import { fromScalar12 } from '../../src/sr';
 import { toBig, toNum } from '../../src/soroban';
 
 // ─── toBig ───────────────────────────────────────────────────────────────────

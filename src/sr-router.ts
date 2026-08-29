@@ -3,7 +3,7 @@ import type { SpieldNetworkConfig } from './config';
 import type { SpieldSigner } from './signer';
 import { addr, i128, toBig, u32, type SorobanClient } from './soroban';
 import type { TokenAmount, TransactionResult } from './types';
-import { requireV2, signerAddress } from './v2-config';
+import { signerAddress } from './internal';
 import { SpieldValidationError } from './errors';
 
 export const DEFAULT_ROUTER_SLIPPAGE_BPS = 100;
@@ -24,7 +24,7 @@ export class SrRouterClient {
   ) {}
 
   private get contract() {
-    return requireV2(this.network).contracts.router;
+    return this.network.contracts.router;
   }
 
   private async quote(method: string, amount: bigint, symbol: 'PT' | 'YT' | 'USDC'): Promise<TokenAmount> {

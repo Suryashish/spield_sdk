@@ -1,3 +1,4 @@
+import type { BlendStrategyClient } from './blend-strategy';
 import type { SrMarketClient } from './sr-market';
 import type { StandardizedReturnClient } from './sr';
 import type { SrVaultClient } from './sr-vault';
@@ -27,4 +28,3 @@ export class SrProtocolClient {
     return this.yieldEngine.getSolvency();
   }
 }
-import type { BlendStrategyClient } from './blend-strategy';

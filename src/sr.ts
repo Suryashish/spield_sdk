@@ -3,9 +3,12 @@ import type { SpieldNetworkConfig } from './config';
 import type { SpieldSigner } from './signer';
 import { addr, i128, toBig, type SorobanClient } from './soroban';
 import type { TokenAmount, TransactionResult } from './types';
-import { requireV2, signerAddress } from './v2-config';
+import { signerAddress } from './internal';
 
 export const SCALAR_12 = 10n ** 12n;
+
+/** Convert a 12-decimal fixed-point contract scalar (price, rate, APY) to a JS number. */
+export const fromScalar12 = (v: bigint): number => Number(v) / Number(SCALAR_12);
 
 export type SrState = {
   exchangeRate: bigint;
@@ -29,7 +32,7 @@ export class StandardizedReturnClient {
   ) {}
 
   private get contract() {
-    return requireV2(this.network).contracts.sr;
+    return this.network.contracts.sr;
   }
 
   async getExchangeRate(): Promise<bigint> {

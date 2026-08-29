@@ -4,7 +4,7 @@ import { HorizonClient, type PtTrustlineStatus } from './horizon';
 import type { SpieldSigner } from './signer';
 import { addr, toBig, type SorobanClient } from './soroban';
 import type { TokenAmount, TransactionResult } from './types';
-import { requireV2, signerAddress } from './v2-config';
+import { signerAddress } from './internal';
 
 export type SrTokenKey = 'USDC' | 'SR' | 'PT' | 'YT';
 
@@ -17,7 +17,7 @@ export class SrTokensClient {
   ) {}
 
   async getBalance(input: { token: SrTokenKey; owner: string }): Promise<TokenAmount> {
-    const contracts = requireV2(this.network).contracts;
+    const contracts = this.network.contracts;
     const contract = {
       USDC: contracts.usdc,
       SR: contracts.sr,

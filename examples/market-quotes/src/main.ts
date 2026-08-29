@@ -1,6 +1,6 @@
 import { SpieldClient, testnet } from '@spield/sdk';
 
-const market = new SpieldClient({ network: testnet() }).current.market;
+const market = new SpieldClient({ network: testnet() }).market;
 const stats = await market.getStats();
 
 console.log({

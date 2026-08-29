@@ -1,4 +1,4 @@
-# Using the current Spield SDK
+# Using the Spield SDK
 
 ## Create a client
 
@@ -11,12 +11,12 @@ const client = new SpieldClient({
   signer: new FreighterSigner(),
 });
 
-const spield = client.current; // identical to client.v2
+// Protocol namespaces live directly on the client: client.sr, client.yield, client.market, ...
 ```
 
-`testnet()` contains the verified 2026-08-25 SR deployment. `mainnetPreview()` contains the legacy
-v1 mainnet deployment but no v2 deployment; calling `client.current` methods there throws a
-`SpieldConfigurationError` instead of silently targeting the wrong contracts.
+`testnet()` contains the verified SR deployment from the 2026-08-27 redeploy, and is the default
+when no `network` is given. The SDK ships Testnet only — use `customNetwork()` to point it at any
+other deployment.
 
 ## Amounts
 
@@ -28,7 +28,7 @@ import { fromBaseUnits, toBaseUnits } from '@spield/sdk';
 toBaseUnits('10.25');       // 102500000n
 fromBaseUnits(102500000n);  // "10.25"
 
-const quote = await spield.vault.quoteFixedRate({ amount: '100' });
+const quote = await client.vault.quoteFixedRate({ amount: '100' });
 console.log(quote.payout.formatted, quote.payout.raw);
 ```
 
@@ -41,8 +41,8 @@ Only PT requires a trustline. The yield engine itself is the YT token, so creati
 is incorrect.
 
 ```ts
-const status = await spield.tokens.getPtTrustline({ owner: walletAddress });
-if (!status.ready) await spield.tokens.ensurePtTrustline();
+const status = await client.tokens.getPtTrustline({ owner: walletAddress });
+if (!status.ready) await client.tokens.ensurePtTrustline();
 ```
 
 Set this up before any flow that delivers PT: buying PT, minting PT+YT, or removing liquidity.
@@ -52,14 +52,14 @@ Set this up before any flow that delivers PT: buying PT, minting PT+YT, or remov
 SR represents shares in the Blend-backed strategy. Its USDC value is `shares × exchangeRate / 1e12`.
 
 ```ts
-const preview = await spield.sr.previewDeposit({ amount: '50' });
-await spield.sr.deposit({ amount: '50', minSharesOut: preview.raw * 99n / 100n });
+const preview = await client.sr.previewDeposit({ amount: '50' });
+await client.sr.deposit({ amount: '50', minSharesOut: preview.raw * 99n / 100n });
 
-const state = await spield.sr.getState();
-const balance = await spield.sr.getBalance({ owner: walletAddress });
-const value = spield.sr.srToUnderlying(balance.raw, state.exchangeRate);
+const state = await client.sr.getState();
+const balance = await client.sr.getBalance({ owner: walletAddress });
+const value = client.sr.srToUnderlying(balance.raw, state.exchangeRate);
 
-await spield.sr.redeem({ shares: balance.raw, minUnderlyingOut: 0n });
+await client.sr.redeem({ shares: balance.raw, minUnderlyingOut: 0n });
 ```
 
 During a Blend liquidity crunch, query `getState().maxRedeemable` and use `redeemPartial()` so the
@@ -72,14 +72,14 @@ currently 100 USDC and is below its existing TVL, so `depositCapReached` is expe
 ## PT and YT engine
 
 ```ts
-await spield.tokens.ensurePtTrustline();
-await spield.yield.mintPy({ srIn: '50' });
+await client.tokens.ensurePtTrustline();
+await client.yield.mintPy({ srIn: '50' });
 
-const interest = await spield.yield.getClaimableInterest({ owner: walletAddress });
-await spield.yield.claimYield();
+const interest = await client.yield.getClaimableInterest({ owner: walletAddress });
+await client.yield.claimYield();
 
-await spield.yield.transferYt({ to: receiver, amount: '5' });
-await spield.yield.redeemPy({ amount: '10' });
+await client.yield.transferYt({ to: receiver, amount: '5' });
+await client.yield.redeemPy({ amount: '10' });
 ```
 
 Before expiry, `redeemPy()` burns both PT and YT. After expiry, it burns PT only and redeems
@@ -90,13 +90,13 @@ principal at face value.
 The router wraps/unwraps SR inside supported routes and applies a 1% output floor by default.
 
 ```ts
-await spield.tokens.ensurePtTrustline();
+await client.tokens.ensurePtTrustline();
 
-const buyQuote = await spield.router.quoteBuyPt({ usdcIn: '100' });
-await spield.router.buyPt({ usdcIn: '100', slippageBps: 100 });
+const buyQuote = await client.router.quoteBuyPt({ usdcIn: '100' });
+await client.router.buyPt({ usdcIn: '100', slippageBps: 100 });
 
-const sellQuote = await spield.router.quoteSellPt({ ptIn: '25' });
-await spield.router.sellPt({ ptIn: '25', slippageBps: 100 });
+const sellQuote = await client.router.quoteSellPt({ ptIn: '25' });
+await client.router.sellPt({ ptIn: '25', slippageBps: 100 });
 ```
 
 Pass an explicit `minPtOut` or `minUsdcOut` to replace the quote-derived floor. Zero is valid when
@@ -108,12 +108,12 @@ Use the high-level two-step methods. Against the deployed Blend pool, the combin
 exceed Soroban's transaction resource budget even though each leg succeeds separately.
 
 ```ts
-await spield.buyYtFromUsdc({
+await client.buyYtFromUsdc({
   ytOut: '100',
   onProgress: (step, index, total) => console.log(step, `${index}/${total}`),
 });
 
-await spield.sellYtToUsdc({
+await client.sellYtToUsdc({
   ytIn: '50',
   onProgress: (step, index, total) => console.log(step, `${index}/${total}`),
 });
@@ -126,28 +126,28 @@ refunded by the market. `sellYtToUsdc()` sells YT, reads the actual SR received,
 For wallets that already hold SR, use direct market routes:
 
 ```ts
-const quote = await spield.market.quoteBuyYt({ ytOut: '100' });
-await spield.market.buyYt({ ytOut: '100' });
-await spield.market.sellYt({ ytIn: '25', minSrOut: 0n });
+const quote = await client.market.quoteBuyYt({ ytOut: '100' });
+await client.market.buyYt({ ytOut: '100' });
+await client.market.sellYt({ ytIn: '25', minSrOut: 0n });
 ```
 
 ## Fixed-rate vault
 
 ```ts
-const quote = await spield.vault.quoteFixedRate({ amount: '100' });
-const deposit = await spield.vault.deposit({ amount: '100' });
+const quote = await client.vault.quoteFixedRate({ amount: '100' });
+const deposit = await client.vault.deposit({ amount: '100' });
 
-const stats = await spield.vault.getStats();
-const receipts = await spield.vault.getOwnerReceipts({ owner: walletAddress });
+const stats = await client.vault.getStats();
+const receipts = await client.vault.getOwnerReceipts({ owner: walletAddress });
 const remaining = receipts[0]
-  ? await spield.vault.getRedeemRemaining({ receiptId: receipts[0].receiptId })
+  ? await client.vault.getRedeemRemaining({ receiptId: receipts[0].receiptId })
   : null;
 
 if (receipts[0]?.open && Date.now() >= receipts[0].maturityDate.getTime()) {
-  await spield.vault.redeemReceipt({ receiptId: receipts[0].receiptId });
+  await client.vault.redeemReceipt({ receiptId: receipts[0].receiptId });
 }
 
-await spield.vault.harvest();
+await client.vault.harvest();
 ```
 
 The vault quote and receipt payout are USDC-denominated. On the latest contract ABI, redemption is
@@ -158,15 +158,15 @@ when connected to the currently deployed pre-upgrade Testnet vault.
 ## Market, portfolio, and health
 
 ```ts
-const stats = await spield.market.getStats();
-const lp = await spield.market.getLpPosition({ owner: walletAddress });
+const stats = await client.market.getStats();
+const lp = await client.market.getLpPosition({ owner: walletAddress });
 
-await spield.market.addLiquidity({ ptIn: '10', srIn: '10', minShares: '9.9' });
-await spield.market.removeLiquidity({ shares: lp.shares.raw, minPtOut: 0n, minSrOut: 0n });
+await client.market.addLiquidity({ ptIn: '10', srIn: '10', minShares: '9.9' });
+await client.market.removeLiquidity({ shares: lp.shares.raw, minPtOut: 0n, minSrOut: 0n });
 
-const portfolio = await spield.portfolio.getPortfolio({ owner: walletAddress });
-const health = await spield.protocol.getHealth();
-const solvency = await spield.protocol.getSolvency();
+const portfolio = await client.portfolio.getPortfolio({ owner: walletAddress });
+const health = await client.protocol.getHealth();
+const solvency = await client.protocol.getSolvency();
 ```
 
 Raw market routes use SR, not USDC. Quote methods return `available: false` when the on-chain quote
@@ -186,7 +186,7 @@ write entry points become usable when those contracts are upgraded on chain.
 
 ## Custom deployments
 
-Add the nested `v2` configuration alongside any legacy v1 addresses:
+Supply the full contract set:
 
 ```ts
 const network = customNetwork({
@@ -197,12 +197,11 @@ const network = customNetwork({
   horizonUrl: 'https://horizon-testnet.stellar.org',
   explorerUrl: 'https://stellar.expert/explorer/testnet',
   decimals: 7,
-  contracts: { wrapper: '...', strategy: '...', vault: '...', market: '...', pt: '...', yt: '...', usdc: '...' },
-  assets: { pt: { code: '...', issuer: '...' }, yt: { code: '...', issuer: '...' } },
-  v2: {
-    contracts: { sr: '...', strategy: '...', yieldEngine: '...', market: '...', vault: '...', router: '...', pt: '...', usdc: '...' },
-    assets: { pt: { code: '...', issuer: '...' } },
+  contracts: {
+    sr: '...', strategy: '...', yieldEngine: '...', market: '...',
+    vault: '...', router: '...', pt: '...', usdc: '...',
   },
+  assets: { pt: { code: '...', issuer: '...' } },
 });
 ```
 

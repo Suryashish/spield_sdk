@@ -4,7 +4,7 @@ import { SpieldValidationError } from './errors';
 import type { SpieldSigner } from './signer';
 import { addr, i128, toBig, toNum, u64, type SorobanClient } from './soroban';
 import type { TokenAmount, TransactionResult } from './types';
-import { requireV2, signerAddress } from './v2-config';
+import { signerAddress } from './internal';
 
 export type SrFixedRateQuote = {
   input: TokenAmount;
@@ -59,7 +59,7 @@ export class SrVaultClient {
   ) {}
 
   private get contract() {
-    return requireV2(this.network).contracts.vault;
+    return this.network.contracts.vault;
   }
 
   async quoteFixedRate(input: { amount: string | number | bigint }): Promise<SrFixedRateQuote> {

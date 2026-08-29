@@ -1,10 +1,10 @@
 import { SpieldClient, testnet } from '@spield/sdk';
 
 const network = testnet();
-const health = await new SpieldClient({ network }).current.protocol.getHealth();
+const health = await new SpieldClient({ network }).protocol.getHealth();
 
 console.log({
-  contracts: network.v2?.contracts,
+  contracts: network.contracts,
   sr: {
     exchangeRate: health.sr.exchangeRateNumber,
     totalAssetsUsdc: health.sr.totalAssets.formatted,

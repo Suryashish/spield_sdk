@@ -5,7 +5,7 @@ import type { SpieldSigner } from './signer';
 import { SCALAR_12 } from './sr';
 import { addr, i128, toBig, toNum, u32, type SorobanClient } from './soroban';
 import type { TokenAmount, TransactionResult } from './types';
-import { requireV2, signerAddress } from './v2-config';
+import { signerAddress } from './internal';
 
 export const YT_MAX_IN_PAD_BPS = 300n;
 
@@ -44,7 +44,7 @@ export class SrMarketClient {
   ) {}
 
   private get contract() {
-    return requireV2(this.network).contracts.market;
+    return this.network.contracts.market;
   }
 
   async getStats(): Promise<SrMarketStats> {

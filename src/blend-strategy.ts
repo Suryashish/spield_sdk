@@ -2,7 +2,6 @@ import { assertPositiveAmount, tokenAmount } from './amount';
 import type { SpieldNetworkConfig } from './config';
 import { addr, i128, toBig, toNum, type SorobanClient } from './soroban';
 import type { TokenAmount } from './types';
-import { requireV2 } from './v2-config';
 
 export type BlendStrategyRateBound = {
   lastRate: bigint;
@@ -27,7 +26,7 @@ export class BlendStrategyClient {
   ) {}
 
   private get contract() {
-    return requireV2(this.network).contracts.strategy;
+    return this.network.contracts.strategy;
   }
 
   async getAvailableLiquidity(): Promise<TokenAmount> {

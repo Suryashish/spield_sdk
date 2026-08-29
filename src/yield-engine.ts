@@ -3,7 +3,7 @@ import type { SpieldNetworkConfig } from './config';
 import type { SpieldSigner } from './signer';
 import { addr, i128, toBig, toNum, type SorobanClient } from './soroban';
 import type { TokenAmount, TransactionResult } from './types';
-import { requireV2, signerAddress } from './v2-config';
+import { signerAddress } from './internal';
 
 export type UserInterest = {
   index: bigint;
@@ -39,7 +39,7 @@ export class YieldEngineClient {
   ) {}
 
   private get contract() {
-    return requireV2(this.network).contracts.yieldEngine;
+    return this.network.contracts.yieldEngine;
   }
 
   async getYtBalance(input: { owner: string }): Promise<TokenAmount> {

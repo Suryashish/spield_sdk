@@ -1,6 +1,6 @@
 import { scValToNative } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
-import { mainnetPreview, testnet } from '../../src/config';
+import { testnet } from '../../src/config';
 import { BlendStrategyClient } from '../../src/blend-strategy';
 import { SpieldConfigurationError, SpieldValidationError } from '../../src/errors';
 import { SrMarketClient, YT_MAX_IN_PAD_BPS } from '../../src/sr-market';
@@ -115,11 +115,6 @@ describe('StandardizedReturnClient', () => {
     expect(nativeArgs(rpc)).toEqual([owner, owner, 5_000_000n, 0n]);
     await sr.bumpHolder({ owner });
     expect(rpc.writes.at(-1)?.method).toBe('bump_holder');
-  });
-
-  it('fails clearly when v2 is not configured', async () => {
-    const sr = new StandardizedReturnClient(mainnetPreview(), makeRpc() as never);
-    await expect(sr.getExchangeRate()).rejects.toBeInstanceOf(SpieldConfigurationError);
   });
 });
 

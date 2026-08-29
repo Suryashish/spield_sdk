@@ -103,7 +103,7 @@ export class SorobanClient {
 
     const sim = await this.server.simulateTransaction(built);
     if (rpc.Api.isSimulationError(sim)) {
-      throw new SpieldContractError(parseContractError(sim.error, method), sim.error);
+      throw new SpieldContractError(parseContractError(sim.error, method, this.context.network), sim.error);
     }
     const prepared = rpc.assembleTransaction(built, sim).build();
     const { signedTxXdr } = await signer.signTransaction(prepared.toXDR(), {
@@ -158,16 +158,94 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const positiveMs = (value: number | undefined, fallback: number) =>
   Number.isFinite(value) && (value ?? 0) > 0 ? Math.floor(value!) : fallback;
 
-const parseContractError = (raw: string, method: string): string => {
+/**
+ * Spield contract error codes, from `contracts/shared/src/errors.rs`. The RPC surfaces these as
+ * `Error(Contract, #N)`, which is otherwise opaque to callers.
+ */
+const CONTRACT_ERRORS: Record<number, string> = {
+  1: 'The contract is already initialized.',
+  2: 'The contract is not initialized yet.',
+  3: 'The caller is not authorized for this operation.',
+  4: 'The protocol is currently paused.',
+  5: 'Amount must be greater than zero.',
+  6: 'The operation overflowed.',
+  11: 'The token does not use the 7 decimals the protocol is calibrated for.',
+  22: 'PT can only be redeemed at or after maturity.',
+  23: 'Insufficient balance for this operation.',
+  24: 'The operation would break the solvency invariant and was refused.',
+  40: 'Blend reported a rate outside the configured sanity bound.',
+  41: 'The strategy holds no Blend position for this asset.',
+  42: 'Blend returned less underlying than required. Try a smaller amount.',
+  60: 'That vault receipt does not exist.',
+  61: 'The caller does not own that vault receipt.',
+  62: 'The vault has not matured yet.',
+  63: 'That vault receipt has already been redeemed.',
+  64: 'The vault lacks the spare PT to back a coupon for this deposit.',
+  65: 'The quoted fixed rate is outside the allowed range.',
+  66: 'The vault series has expired; deposits are closed.',
+  80: 'Not enough market liquidity for this trade.',
+  81: 'The output fell below your slippage floor and the trade was reverted.',
+  82: 'The market has expired; PT now redeems at face value instead of trading.',
+  83: 'You do not hold that many LP shares.',
+  84: 'Liquidity must be added in the pool\'s current PT/SR proportion.',
+  100: 'The spender allowance is smaller than the amount being moved.',
+  101: 'The series has expired; this operation is only valid before expiry.',
+  102: 'This operation is only valid at or after the series expiry.',
+  103: 'The caller is not the contract permitted to drive this entrypoint.',
+  105: 'The output fell below your minimum and the transaction was reverted.',
+  106: 'The amount rounds to zero at the current exchange rate. Use a larger amount.',
+  107: 'The deposit would exceed the SR deposit cap. Check the remaining headroom.',
+};
+
+/**
+ * Resolve a simulation failure to a human message.
+ *
+ * Contract error codes are per-contract, not global: `#13` from the USDC SAC means "trustline
+ * missing", while `#13` is not even defined in Spield's own enum. So the root-cause contract is
+ * identified first, and CONTRACT_ERRORS is applied only when a Spield contract raised the error.
+ */
+const parseContractError = (raw: string, method: string, network: SpieldNetworkConfig): string => {
   const text = raw || '';
-  const lower = text.toLowerCase();
-  if (text.includes('NotMatured')) return 'PT can only be redeemed after maturity.';
-  if (lower.includes('trustline') || lower.includes('no trust') || /Error\(Contract, #1[13]\)/.test(text)) {
-    return 'The wallet needs PT and YT trustlines before receiving minted tokens.';
+
+  // The deepest failing diagnostic event names the contract that actually reverted, and for the
+  // built-in SACs it carries a plain-English reason the codes do not.
+  const events = [...text.matchAll(
+    /contract:(C[A-Z2-7]{55}), topics:\[error, Error\(Contract, #(\d+)\)\], data:(?:"([^"]*)"|\[)/g,
+  )];
+  const root = events.at(-1);
+  const rootContract = root?.[1];
+  const rootCode = root ? Number(root[2]) : undefined;
+  const rootMessage = root?.[3];
+
+  const assetOf = (id?: string) =>
+    id === network.contracts.usdc ? 'USDC' : id === network.contracts.pt ? 'PT' : undefined;
+
+  if (/trustline entry is missing/.test(text)) {
+    const asset = assetOf(rootContract) ?? assetOf(/contract:(C[A-Z2-7]{55})[^\n]*trustline entry is missing/.exec(text)?.[1]);
+    if (asset === 'PT') {
+      return 'The wallet needs a PT trustline before it can hold PT. Call tokens.ensurePtTrustline().';
+    }
+    if (asset === 'USDC') {
+      return 'The wallet needs a USDC trustline (and a USDC balance) for this transaction.';
+    }
+    return 'The wallet is missing a required asset trustline for this transaction.';
   }
-  if (lower.includes('insufficient') || /Error\(Contract, #10\)/.test(text)) {
-    return 'Insufficient token balance for this transaction.';
+
+  const isSpieldContract =
+    !!rootContract &&
+    (['sr', 'strategy', 'yieldEngine', 'market', 'vault', 'router'] as const)
+      .some((key) => network.contracts[key] === rootContract);
+
+  if (rootCode !== undefined && isSpieldContract) {
+    const mapped = CONTRACT_ERRORS[rootCode];
+    if (mapped) return mapped;
+    return `${method} failed with Spield contract error #${rootCode}.`;
   }
-  if (lower.includes('paused')) return 'The protocol is currently paused.';
+
+  // A foreign contract (a SAC, Blend) reverted. Prefer its own words over a misread code.
+  if (rootMessage) return `${method} failed: ${rootMessage}`;
+
+  const code = /Error\(Contract, #(\d+)\)/.exec(text);
+  if (code) return `${method} failed with contract error #${code[1]}.`;
   return `${method} simulation failed: ${text.slice(0, 200)}`;
 };

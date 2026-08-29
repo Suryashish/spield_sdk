@@ -1,36 +1,34 @@
 import {
   SpieldClient,
-  SpieldConfigurationError,
   SpieldContractError,
   SpieldRpcError,
   SpieldSignerError,
   SpieldValidationError,
-  mainnetPreview,
   testnet,
 } from '@spield/sdk';
 
 const client = new SpieldClient({ network: testnet() });
 
 try {
-  await client.current.vault.quoteFixedRate({ amount: '0' });
+  await client.vault.quoteFixedRate({ amount: '0' });
 } catch (error) {
   console.log('zero amount is validation error:', error instanceof SpieldValidationError);
 }
 
 try {
-  await client.current.sr.deposit({ amount: '1' });
+  await client.sr.deposit({ amount: '1' });
 } catch (error) {
   console.log('write without wallet is signer error:', error instanceof SpieldSignerError);
 }
 
 try {
-  await new SpieldClient({ network: mainnetPreview() }).current.sr.getState();
+  await client.yield.mintPy({ srIn: '-1' });
 } catch (error) {
-  console.log('missing v2 deployment is configuration error:', error instanceof SpieldConfigurationError);
+  console.log('negative amount is validation error:', error instanceof SpieldValidationError);
 }
 
 try {
-  const state = await client.current.protocol.getHealth();
+  const state = await client.protocol.getHealth();
   console.log('testnet healthy:', state.yieldEngine.solvent);
 } catch (error) {
   if (error instanceof SpieldContractError) console.error('contract simulation failed', error.message);

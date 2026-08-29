@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   STELLAR_NETWORK_PASSPHRASES,
   customNetwork,
-  mainnetPreview,
   testnet,
 } from '../../src/config';
 
@@ -38,65 +37,25 @@ describe('testnet()', () => {
     expect(a).toEqual(b);  // but structurally equal
   });
 
-  it('contains all required contract addresses', () => {
+  it('contains every contract address the protocol needs', () => {
     const { contracts } = testnet();
-    for (const key of ['wrapper', 'strategy', 'vault', 'market', 'pt', 'yt', 'usdc'] as const) {
-      expect(typeof contracts[key]).toBe('string');
-      expect(contracts[key].length).toBeGreaterThan(0);
-    }
-  });
-
-  it('contains PT and YT asset definitions', () => {
-    const { assets } = testnet();
-    expect(assets.pt.code).toBe('SPLDPT');
-    expect(assets.yt.code).toBe('SPLDYT');
-    expect(assets.pt.issuer).toBeTruthy();
-    expect(assets.yt.issuer).toBeTruthy();
-  });
-
-  it('contains the current SR deployment and only one v2 trustline asset', () => {
-    const { v2 } = testnet();
-    expect(v2).toBeDefined();
     for (const key of ['sr', 'strategy', 'yieldEngine', 'market', 'vault', 'router', 'pt', 'usdc'] as const) {
-      expect(v2?.contracts[key]).toMatch(/^C[A-Z2-7]{55}$/);
-    }
-    expect(v2?.assets.pt.code).toBe('SPLDPT6');
-    expect(Object.keys(v2?.assets ?? {})).toEqual(['pt']);
-  });
-});
-
-describe('mainnetPreview()', () => {
-  it('returns correct key and networkName', () => {
-    const cfg = mainnetPreview();
-    expect(cfg.key).toBe('mainnet');
-    expect(cfg.networkName).toBe('PUBLIC');
-  });
-
-  it('uses PUBLIC network passphrase', () => {
-    expect(mainnetPreview().networkPassphrase).toBe(STELLAR_NETWORK_PASSPHRASES.PUBLIC);
-  });
-
-  it('has 7 decimals', () => {
-    expect(mainnetPreview().decimals).toBe(7);
-  });
-
-  it('contains all required contract addresses', () => {
-    const { contracts } = mainnetPreview();
-    for (const key of ['wrapper', 'strategy', 'vault', 'market', 'pt', 'yt', 'usdc'] as const) {
-      expect(typeof contracts[key]).toBe('string');
-      expect(contracts[key].length).toBeGreaterThan(0);
+      expect(contracts[key], key).toMatch(/^C[A-Z2-7]{55}$/);
     }
   });
 
-  it('differs from testnet contracts', () => {
-    expect(mainnetPreview().contracts.vault).not.toBe(testnet().contracts.vault);
-    expect(mainnetPreview().networkPassphrase).not.toBe(testnet().networkPassphrase);
+  it('requires exactly one trustline asset, PT', () => {
+    const { assets } = testnet();
+    expect(assets.pt.code).toBe('SPLDPT6');
+    expect(assets.pt.issuer).toMatch(/^G[A-Z2-7]{55}$/);
+    expect(Object.keys(assets)).toEqual(['pt']);
   });
 });
+
 
 describe('customNetwork()', () => {
   it('returns the exact config object passed in', () => {
-    const custom = mainnetPreview();
+    const custom = { ...testnet(), key: 'custom' as const };
     expect(customNetwork(custom)).toBe(custom);
   });
 
@@ -118,7 +77,8 @@ describe('explorerTx', () => {
   it('uses the network explorerUrl as base', async () => {
     const { explorerTx } = await import('../../src/config');
     const hash = 'def456';
-    const url = explorerTx(mainnetPreview(), hash);
-    expect(url).toBe(`https://stellar.expert/explorer/public/tx/${hash}`);
+    const local = { ...testnet(), explorerUrl: 'https://example.test/explorer' };
+    const url = explorerTx(local, hash);
+    expect(url).toBe(`https://example.test/explorer/tx/${hash}`);
   });
 });

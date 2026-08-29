@@ -1,70 +1,123 @@
+import { scValToNative, type xdr } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 import { testnet } from '../../src/config';
-import { MarketClient } from '../../src/market';
-import { PortfolioClient } from '../../src/portfolio';
-import { TokensClient } from '../../src/tokens';
-import { VaultClient } from '../../src/vault';
-import { WrapperClient } from '../../src/wrapper';
+import { SrMarketClient } from '../../src/sr-market';
+import { SrPortfolioClient } from '../../src/sr-portfolio';
+import { SrTokensClient } from '../../src/sr-tokens';
+import { SrVaultClient } from '../../src/sr-vault';
+import { StandardizedReturnClient } from '../../src/sr';
+import { YieldEngineClient } from '../../src/yield-engine';
 import { FakeSoroban, testSigner } from '../helpers/fake-soroban';
 
 const network = testnet();
 const owner = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4UBSPIEWCEIC2HFSBVVI';
 const responses: Record<string, unknown> = {
-  quote: [105000000n, 5000000n, 500],
-  stats: { pt_inventory: 1n, yt_inventory: 2n, total_liability: 3n, coupon_capacity: 4n, rate_bps: 500n, maturity: 2_000_000_000n },
-  get_receipt: { owner, principal: 10000000n, payout: 10500000n, rate_bps: 500n, maturity: 2_000_000_000n, open: true },
-  position_value: { principal: 10000000n, claimable_yield: 2n, pt_amount: 10000000n, yt_amount: 10000000n, open: true },
-  get_position: { owner, principal: 10000000n, claimable_yield: 2n, pt_amount: 10000000n, yt_amount: 10000000n, open: true },
-  maturity: 2_000_000_000n,
-  solvency: [10n, 8n, 2n],
-  current_rate: 1_000_000_000_000n,
+  exchange_rate: 1_055_000_000_000n,
+  total_supply: 100_000_000n,
+  total_assets: 105_500_000n,
+  max_redeemable: (1n << 127n) - 1n,
+  deposit_cap: 1_000_000_000n,
+  deposit_headroom: 900_000_000n,
+  preview_deposit: 9_478_672n,
+  preview_redeem: 10_550_000n,
+  balance: 10_000_000n,
+  assets_of: 10_550_000n,
   is_paused: false,
-  reserves: [100n, 200n], pt_price: 900_000_000_000n, implied_apy: 50_000_000_000n, fee_bps: 30n, total_shares: 10n,
-  quote_usdc_for_pt: 90n, quote_pt_for_usdc: 80n,
-  lp_position: [1n, 2n, 3n], balance: 7n,
+  solvency: [600_000_000n, 590_000_000n, 10_000_000n],
+  total_py: 500_000_000n,
+  total_accrued: 1_000_000n,
+  py_index: 1_055_000_000_000n,
+  yield_fee_bps: 500n,
+  expiry: 2_000_000_000n,
+  is_expired: false,
+  claimable_interest: 500_000n,
+  interest_of: { index: 1n, accrued: 2n, withdrawn: 3n },
+  reserves: [200_000_000n, 190_000_000n, 200_000_000n],
+  pt_price: 988_000_000_000n,
+  implied_apy: 50_000_000_000n,
+  fee_bps: 30n,
+  total_shares: 10n,
+  lp_position: [1n, 2n, 3n],
+  stats: {
+    pt_inventory: 1n, yt_inventory: 2n, total_liability: 3n,
+    coupon_capacity: 4n, rate_bps: 500n, maturity: 2_000_000_000n,
+  },
+  get_receipt: null,
 };
 
 const fake = () => new FakeSoroban((method) => responses[method]);
+const argOf = (args: unknown[], i: number) => scValToNative(args[i] as xdr.ScVal);
 
-describe('client namespace integration', () => {
-  it('maps vault reads and write arguments', async () => {
+describe('v2 flow integration', () => {
+  it('wraps USDC into SR with the arguments the SR contract expects', async () => {
     const rpc = fake();
-    const vault = new VaultClient(network, rpc as never, testSigner());
-    expect((await vault.quoteFixedRate({ amount: '1' })).ratePct).toBe(5);
-    expect((await vault.getReceipt({ receiptId: 0 }))?.payout.formatted).toBe('1.05');
-    await vault.deposit({ amount: '1' });
-    expect(rpc.writes.at(-1)?.method).toBe('deposit');
+    const sr = new StandardizedReturnClient(network, rpc as never, testSigner());
+
+    // Read side: 10 USDC at a 1.055 rate.
+    expect((await sr.previewDeposit({ amount: '10' })).formatted).toBe('0.9478672');
+    const rate = await sr.getExchangeRate();
+    expect(sr.underlyingToSr(100_000_000n, rate)).toBe(94_786_729n);
+    expect(sr.srToUnderlying(94_786_729n, rate)).toBe(99_999_999n);
+
+    await sr.deposit({ amount: '10', minSharesOut: '9' });
+    const call = rpc.writes.at(-1)!;
+    expect(call.method).toBe('deposit');
+    expect(call.contract).toBe(network.contracts.sr);
+    // from, receiver, amount, minSharesOut
+    expect(argOf(call.args, 0)).toBe(owner);
+    expect(argOf(call.args, 1)).toBe(owner);
+    expect(argOf(call.args, 2)).toBe(100_000_000n);
+    expect(argOf(call.args, 3)).toBe(90_000_000n);
   });
 
-  it('maps wrapper and market reads and write methods', async () => {
+  it('mints PT + YT from SR through the yield engine', async () => {
     const rpc = fake();
-    const wrapper = new WrapperClient(network, rpc as never, testSigner());
-    const market = new MarketClient(network, rpc as never, testSigner());
-    expect((await wrapper.getSolvency()).solvent).toBe(true);
-    expect((await wrapper.getCurrentRate())).toBe(1_000_000_000_000n);
-    await wrapper.mint({ amount: '1' });
-    await wrapper.claimYield({ positionId: 0 });
-    await wrapper.redeemPt({ positionId: 0, amount: '1' });
-    await wrapper.combineAndRedeem({ positionId: 0, amount: '1' });
-    expect(rpc.writes.map((call) => call.method)).toEqual(['mint', 'claim_yield', 'redeem_pt', 'combine_and_redeem']);
-    expect((await market.getStats()).impliedApyPct).toBe(5);
-    expect((await market.previewBuyYt({ usdcIn: '1' })).netCost.raw).toBe(9999920n);
-    await market.buyPt({ usdcIn: '1', minPtOut: '0.1' });
-    await market.sellPt({ ptIn: '1', minUsdcOut: '0.1' });
-    expect(rpc.writes.slice(-2).map((call) => call.method)).toEqual(['swap_exact_usdc_for_pt', 'swap_exact_pt_for_usdc']);
+    const engine = new YieldEngineClient(network, rpc as never, testSigner());
+
+    const state = await engine.getState();
+    expect(state.solvent).toBe(true);
+    expect(state.expired).toBe(false);
+
+    await engine.mintPy({ srIn: '5' });
+    const call = rpc.writes.at(-1)!;
+    expect(call.method).toBe('mint_py');
+    expect(call.contract).toBe(network.contracts.yieldEngine);
+    // from, receiver, srIn — PT and YT are both minted to the receiver.
+    expect(argOf(call.args, 0)).toBe(owner);
+    expect(argOf(call.args, 1)).toBe(owner);
+    expect(argOf(call.args, 2)).toBe(50_000_000n);
+
+    // The inverse burns matched PT + YT back into SR.
+    await engine.redeemPy({ amount: '5' });
+    expect(rpc.writes.at(-1)?.method).toBe('redeem_py');
   });
 
-  it('aggregates portfolio values through public clients', async () => {
+  it('routes a mint to a different receiver when one is given', async () => {
     const rpc = fake();
-    const wrapper = new WrapperClient(network, rpc as never, testSigner());
-    const vault = new VaultClient(network, rpc as never, testSigner());
-    const market = new MarketClient(network, rpc as never, testSigner());
-    const tokens = new TokensClient(network, rpc as never, { getTrustlines: async () => ({ pt: true, yt: true, ready: true }) } as never);
-    const portfolio = new PortfolioClient(tokens, wrapper, vault, market, 7);
-    const result = await portfolio.getPortfolio({ owner, maxPositionScan: 1, maxReceiptScan: 1 });
-    expect(result.balances.usdc.raw).toBe(7n);
-    expect(result.wrapperPositions).toHaveLength(1);
-    expect(result.fixedReceipts).toHaveLength(1);
+    const engine = new YieldEngineClient(network, rpc as never, testSigner());
+    const receiver = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+    await engine.mintPy({ srIn: '1', receiver });
+    const call = rpc.writes.at(-1)!;
+    expect(argOf(call.args, 0)).toBe(owner);
+    expect(argOf(call.args, 1)).toBe(receiver);
+  });
+
+  it('aggregates a portfolio across the v2 namespaces', async () => {
+    const rpc = fake();
+    const sr = new StandardizedReturnClient(network, rpc as never, testSigner());
+    const engine = new YieldEngineClient(network, rpc as never, testSigner());
+    const market = new SrMarketClient(network, rpc as never, testSigner());
+    const vault = new SrVaultClient(network, rpc as never, testSigner());
+    const tokens = new SrTokensClient(
+      network,
+      rpc as never,
+      { getPtTrustline: async () => ({ pt: true, ready: true }) } as never,
+    );
+    const portfolio = new SrPortfolioClient(tokens, sr, engine, market, vault, 7);
+
+    const result = await portfolio.getPortfolio({ owner, maxReceiptScan: 1 });
+    expect(result.balances.usdc.raw).toBe(10_000_000n);
+    expect(result.balances.sr.raw).toBe(10_000_000n);
     expect(result.lpPosition?.shares.raw).toBe(1n);
   });
 });

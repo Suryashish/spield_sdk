@@ -7,7 +7,7 @@ describe('network config', () => {
     const network = testnet();
     expect(network.networkName).toBe('TESTNET');
     expect(network.rpcUrl).toBe('https://soroban-testnet.stellar.org');
-    expect(network.contracts.vault).toBe('CDEPQKWCBW4Z7XGKPDG2GHNBQ54MOCMCF6PXJFJ5EJM4VJPP6Y4A3ECN');
+    expect(network.contracts.sr).toBe('CCOXZUKCZGNJQYNWRLWD3TZFBQH2GNF4SKP65WAN5I63JXEKBAAT7QRX');
     expect(network.decimals).toBe(7);
   });
 

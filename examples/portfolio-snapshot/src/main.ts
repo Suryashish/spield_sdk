@@ -1,7 +1,7 @@
 import { SpieldClient, testnet } from '@spield/sdk';
 
 const owner = process.env.WALLET_ADDRESS ?? 'GDXHBXYT23MUJWOKNZLTRBYJA2H6LDIL2DVHJCVITEFKQK5QUT2LPBJF';
-const spield = new SpieldClient({ network: testnet() }).current;
+const spield = new SpieldClient({ network: testnet() });
 const portfolio = await spield.portfolio.getPortfolio({ owner, maxReceiptScan: 20 });
 
 console.log({
