@@ -39,6 +39,39 @@ export class StandardizedReturnClient {
     return toBig(await this.soroban.read(this.contract, 'exchange_rate'));
   }
 
+  /**
+   * **The honest twin of {@link getExchangeRate} — what a share is ACTUALLY worth.**
+   *
+   * `exchange_rate` is a high-water mark: it ratchets up and never falls. That stops the protocol
+   * repricing on a transient dip, but it means every value built on it — `previewRedeem`,
+   * `getAssetsOf` — reports MORE underlying than a redemption pays once Blend has taken a real loss.
+   *
+   * This reads the venue with no monotonicity guard, so unlike the guarded paths it keeps answering
+   * while exits are frozen — which is exactly when somebody needs the number.
+   *
+   * Returns `0n` on a deployment predating it. Sitting slightly ABOVE `exchange_rate` in normal
+   * operation is expected (it sees accrual the stored rate has not synced); only the other
+   * direction is interesting.
+   */
+  async getRealizableRate(): Promise<bigint> {
+    try {
+      return toBig(await this.soroban.read(this.contract, 'realizable_rate'));
+    } catch {
+      return 0n;
+    }
+  }
+
+  /** A holder's actual pro-rata claim. See {@link getRealizableRate}. `null` if unavailable. */
+  async getRealizableValue(input: { shares: string | number | bigint }): Promise<TokenAmount | null> {
+    const shares = assertPositiveAmount(input.shares, this.network.decimals);
+    try {
+      const value = await this.soroban.read(this.contract, 'realizable_value', [i128(shares)]);
+      return tokenAmount(toBig(value), 'USDC', this.network.decimals);
+    } catch {
+      return null;
+    }
+  }
+
   srToUnderlying(shares: bigint, rate: bigint): bigint {
     return rate > 0n ? (shares * rate) / SCALAR_12 : 0n;
   }

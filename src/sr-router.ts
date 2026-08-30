@@ -8,10 +8,20 @@ import { SpieldValidationError } from './errors';
 
 export const DEFAULT_ROUTER_SLIPPAGE_BPS = 100;
 
-const slippageFloor = (quote: bigint, bps: number) => {
+/**
+ * Validate a slippage setting. Called BEFORE any network work so a bad argument fails immediately
+ * rather than after a simulation round trip — and so the error is the validation error a caller
+ * expects, not whatever the network path happened to throw first.
+ */
+const assertSlippageBps = (bps: number) => {
   if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) {
     throw new SpieldValidationError('slippageBps must be an integer between 0 and 10000.');
   }
+  return bps;
+};
+
+const slippageFloor = (quote: bigint, bps: number) => {
+  assertSlippageBps(bps);
   return quote - quote * BigInt(bps) / 10_000n;
 };
 
@@ -25,6 +35,30 @@ export class SrRouterClient {
 
   private get contract() {
     return this.network.contracts.router;
+  }
+
+  /**
+   * The basis for `minOut`: what the REAL entry point would pay, falling back to the quote.
+   *
+   * `FINAL_CHECK.md` V2-01 — the market synchronizes SR on every value-moving call, but `quote_*`
+   * is a view and cannot. A quote therefore lags, and for a sale it reports MORE than the trade
+   * will pay; sizing `minOut` from it can revert the trade on its own slippage bound.
+   *
+   * Simulation runs the same synchronized code path the submission runs, so its answer is the one
+   * that executes. It legitimately returns `null` (unaffordable size, unfillable route, older
+   * deployment) — in which case the quote is used exactly as before.
+   */
+  private async executableBasis(
+    owner: string,
+    method: string,
+    args: Parameters<SorobanClient['simulateAs']>[3],
+    quoted: bigint,
+  ): Promise<bigint> {
+    // A consumer may inject their own client (the test suite does). Treat `simulateAs` as optional
+    // rather than assuming it: the quote is a correct, if slightly stale, fallback.
+    if (typeof this.soroban.simulateAs !== 'function') return quoted;
+    const simulated = await this.soroban.simulateAs(owner, this.contract, method, args);
+    return simulated !== null && simulated > 0n ? simulated : quoted;
   }
 
   private async quote(method: string, amount: bigint, symbol: 'PT' | 'YT' | 'USDC'): Promise<TokenAmount> {
@@ -87,8 +121,17 @@ export class SrRouterClient {
     const signer = input.signer ?? this.signer;
     const owner = await signerAddress(signer);
     const usdcIn = assertPositiveAmount(input.usdcIn, this.network.decimals);
+    assertSlippageBps(input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS);
     const minOut = input.minPtOut === undefined
-      ? slippageFloor((await this.quoteBuyPt({ usdcIn })).raw, input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS)
+      ? slippageFloor(
+          await this.executableBasis(
+            owner,
+            'buy_pt_with_usdc',
+            [addr(owner), i128(usdcIn), i128(0n), u32(input.deadlineLedger ?? 0)],
+            (await this.quoteBuyPt({ usdcIn })).raw,
+          ),
+          input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS,
+        )
       : assertNonNegativeAmount(input.minPtOut, this.network.decimals);
     if (minOut <= 0n) throw new Error('No PT quote is available for that size.');
     return this.soroban.write(this.contract, 'buy_pt_with_usdc', [
@@ -106,8 +149,17 @@ export class SrRouterClient {
     const signer = input.signer ?? this.signer;
     const owner = await signerAddress(signer);
     const ptIn = assertPositiveAmount(input.ptIn, this.network.decimals);
+    assertSlippageBps(input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS);
     const minOut = input.minUsdcOut === undefined
-      ? slippageFloor((await this.quoteSellPt({ ptIn })).raw, input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS)
+      ? slippageFloor(
+          await this.executableBasis(
+            owner,
+            'sell_pt_for_usdc',
+            [addr(owner), i128(ptIn), i128(0n), u32(input.deadlineLedger ?? 0)],
+            (await this.quoteSellPt({ ptIn })).raw,
+          ),
+          input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS,
+        )
       : assertNonNegativeAmount(input.minUsdcOut, this.network.decimals);
     return this.soroban.write(this.contract, 'sell_pt_for_usdc', [
       addr(owner), i128(ptIn), i128(minOut), u32(input.deadlineLedger ?? 0),
@@ -123,8 +175,17 @@ export class SrRouterClient {
     const signer = input.signer ?? this.signer;
     const owner = await signerAddress(signer);
     const amount = assertPositiveAmount(input.amount, this.network.decimals);
+    assertSlippageBps(input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS);
     const minOut = input.minUsdcOut === undefined
-      ? slippageFloor((await this.quoteRedeemPy({ amount })).raw, input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS)
+      ? slippageFloor(
+          await this.executableBasis(
+            owner,
+            'redeem_py_for_usdc',
+            [addr(owner), i128(amount), i128(0n)],
+            (await this.quoteRedeemPy({ amount })).raw,
+          ),
+          input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS,
+        )
       : assertNonNegativeAmount(input.minUsdcOut, this.network.decimals);
     return this.soroban.write(this.contract, 'redeem_py_for_usdc', [addr(owner), i128(amount), i128(minOut)], signer);
   }

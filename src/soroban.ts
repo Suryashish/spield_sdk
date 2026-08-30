@@ -83,6 +83,49 @@ export class SorobanClient {
     return (retval ? scValToNative(retval) : undefined) as T;
   }
 
+  /**
+   * **Simulate a value-moving entry point AS `invoker`, and return what it would actually pay.**
+   *
+   * The `quote_*` views cannot synchronize SR — a view may not write — so they price on SR's stored
+   * high-water rate, which lags whenever nothing has synced since the last mutation. The real entry
+   * points *do* synchronize (`FINAL_CHECK.md` V2-01), so a quote can OVER-state a sale: derive
+   * `minOut` from it and the trade can trip its own slippage bound and revert.
+   *
+   * Simulating the real function runs the same synchronized code the submission will. Nothing is
+   * signed and nothing is sent.
+   *
+   * Unlike {@link read}, this simulates as the **user** rather than the shared simulation source,
+   * because the result depends on their balances.
+   *
+   * Returns `null` whenever the simulation cannot run — an unaffordable size, a route the pool
+   * cannot fill, a deployment predating the entry point — so callers fall back to the quote instead
+   * of failing the trade.
+   */
+  async simulateAs(
+    invoker: string,
+    contractId: string,
+    method: string,
+    args: xdr.ScVal[] = [],
+  ): Promise<bigint | null> {
+    try {
+      const tx = new TransactionBuilder(new Account(invoker, '0'), {
+        fee: BASE_FEE,
+        networkPassphrase: this.context.network.networkPassphrase,
+      })
+        .addOperation(new Contract(contractId).call(method, ...args))
+        .setTimeout(30)
+        .build();
+      const sim = await this.server.simulateTransaction(tx);
+      if (rpc.Api.isSimulationError(sim)) return null;
+      const retval = sim.result?.retval;
+      if (!retval) return null;
+      const native = scValToNative(retval);
+      return typeof native === 'bigint' ? native : BigInt(String(native));
+    } catch {
+      return null;
+    }
+  }
+
   async write(
     contractId: string,
     method: string,

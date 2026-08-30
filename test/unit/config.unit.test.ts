@@ -46,7 +46,7 @@ describe('testnet()', () => {
 
   it('requires exactly one trustline asset, PT', () => {
     const { assets } = testnet();
-    expect(assets.pt.code).toBe('SPLDPT6');
+    expect(assets.pt.code).toBe('SPLDPT7');
     expect(assets.pt.issuer).toMatch(/^G[A-Z2-7]{55}$/);
     expect(Object.keys(assets)).toEqual(['pt']);
   });
