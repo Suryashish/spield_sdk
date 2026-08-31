@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@lobstrco/signer-extension-api": "^2.0.0",
-    "@spield/sdk": "^0.4.1",
+    "@spield/sdk": "^0.4.2",
     "@stellar/freighter-api": "^6.0.1",
     "@stellar/stellar-sdk": "^16.2.0"
   },
