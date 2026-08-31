@@ -2,6 +2,18 @@
   "name": "@spield/sdk",
   "version": "0.4.0",
   "description": "TypeScript SDK for Spield Protocol fixed-rate yield on Stellar Testnet.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Suryashish/spield_sdk.git"
+  },
+  "homepage": "https://github.com/Suryashish/spield_sdk#readme",
+  "bugs": {
+    "url": "https://github.com/Suryashish/spield_sdk/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
