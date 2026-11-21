@@ -61,6 +61,19 @@ export class YieldEngineClient {
     };
   }
 
+  /**
+   * The index value-moving paths price on (`py_index_current`). Unlike `py_index` it first syncs SR
+   * from the strategy, so it can run ahead of the pure view; it is only simulated here, never
+   * written. `null` on a deployment predating the entry point.
+   */
+  async getPyIndexCurrent(): Promise<bigint | null> {
+    try {
+      return toBig(await this.soroban.read(this.contract, 'py_index_current'));
+    } catch {
+      return null;
+    }
+  }
+
   async getSolvency(): Promise<YieldSolvency> {
     const tuple = await this.soroban.read<unknown[]>(this.contract, 'solvency');
     const [heldRaw, neededRaw, surplusRaw] = tuple ?? [];

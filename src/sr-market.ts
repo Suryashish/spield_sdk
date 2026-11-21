@@ -9,6 +9,12 @@ import { signerAddress } from './internal';
 
 export const YT_MAX_IN_PAD_BPS = 300n;
 
+/**
+ * Shares the first liquidity provider can never withdraw. The first `addLiquidity` mints
+ * `sqrt(pt * sr) - MINIMUM_LIQUIDITY` shares to the caller and locks the rest in the pool.
+ */
+export const MINIMUM_LIQUIDITY = 1_000n;
+
 export type SrMarketStats = {
   ptReserve: TokenAmount;
   srReserve: TokenAmount;
@@ -56,8 +62,9 @@ export class SrMarketClient {
         this.soroban.read(this.contract, 'pt_price'),
         this.soroban.read(this.contract, 'implied_apy'),
         this.soroban.read(this.contract, 'expiry'),
-        this.soroban.read(this.contract, 'treasury_earned'),
-        this.soroban.read(this.contract, 'treasury_fee_share_bps'),
+        // Fee accounting views are absent on the oldest deployments; they must not fail the read.
+        this.soroban.read(this.contract, 'treasury_earned').catch(() => 0n),
+        this.soroban.read(this.contract, 'treasury_fee_share_bps').catch(() => 0n),
         this.soroban.read<boolean>(this.contract, 'is_paused'),
       ]);
     const [ptRaw, srRaw] = reserves ?? [];
@@ -192,6 +199,12 @@ export class SrMarketClient {
     ], signer);
   }
 
+  /**
+   * Add liquidity. The first provider sets the reserve ratio and receives `sqrt(pt * sr) - 1000`
+   * shares (`MINIMUM_LIQUIDITY` stays locked). Every later add is taken at the pool's current ratio:
+   * the contract pulls only the proportional PT and SR that `minShares` worth of shares needs and
+   * leaves any excess with the caller, so an over-sized leg is not donated.
+   */
   async addLiquidity(input: {
     ptIn: string | number | bigint;
     srIn: string | number | bigint;

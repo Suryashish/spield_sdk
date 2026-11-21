@@ -1,9 +1,14 @@
 import {
   SpieldClient,
+  TESTNET_SERIES,
   fromBaseUnits,
   testnet,
   toBaseUnits,
-  type SrTokenKey,
+  type ProgressCallback,
+  type SeriesActions,
+  type SeriesSource,
+  type SeriesStatus,
+  type SpieldSeries,
 } from '@spield/sdk';
 import {
   connectProtocolWallet,
@@ -16,7 +21,6 @@ import {
 import './style.css';
 
 const DEFAULT_OWNER = 'GDXHBXYT23MUJWOKNZLTRBYJA2H6LDIL2DVHJCVITEFKQK5QUT2LPBJF';
-
 
 type Field = {
   key: string;
@@ -35,7 +39,11 @@ type Action = {
   mode: 'READ' | 'WRITE' | 'LOCAL';
   fields?: Field[];
   note?: string;
-  run: (values: Values) => Promise<unknown> | unknown;
+  /** The `getInfo().actions` flag that gates this control. A closed flag dims the card; it stays runnable. */
+  verb?: keyof SeriesActions;
+  /** Hidden when the selected series is the other source. */
+  only?: SeriesSource;
+  run: (values: Values, onProgress: ProgressCallback) => Promise<unknown> | unknown;
 };
 
 const network = testnet();
@@ -44,133 +52,101 @@ let signedClient: SpieldClient | undefined;
 let walletAddress: string | undefined;
 let actionNumber = 0;
 
+/** The signed client once a wallet is connected, the read-only one before. */
+const spield = () => signedClient ?? readClient;
+
+/**
+ * The default for a demo: the newest live Blend series (what `series()` with no id returns), or the
+ * newest series of any kind once every Blend series has matured.
+ */
+const initialSeriesId = () =>
+  readClient.listSeries({ source: 'blend', status: 'live' })[0]?.id ?? readClient.listSeries()[0].id;
+let selectedSeriesId = initialSeriesId();
+
+/** A handle for the selected series, bound to the signed client when a wallet is connected. */
+const current = (): SpieldSeries => spield().series(selectedSeriesId);
+const blend = () => {
+  const s = current();
+  if (s.source !== 'blend') throw new Error('The fixed-rate vault exists on Blend series only. Pick a Blend series.');
+  return s;
+};
+const ustry = () => {
+  const s = current();
+  if (s.source !== 'ustry') throw new Error('The NAV feed exists on USTRY series only. Pick a USTRY series.');
+  return s;
+};
+
 const owner = (values: Values) => values.owner?.trim() || walletAddress || DEFAULT_OWNER;
-const optionalAmount = (value: string | undefined) => value?.trim() || undefined;
+/** Blank means "let the SDK derive it from the quote and slippage". */
+const optional = (value: string | undefined) => value?.trim() || undefined;
 const integer = (value: string | undefined, fallback = 0) => {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) ? parsed : fallback;
 };
-const raw = (value: string) => BigInt(value.trim());
-/** The protocol namespaces live on the client itself; use the signed one when connected. */
-const spield = () => signedClient ?? readClient;
 
 const fields = {
   owner: (): Field => ({ key: 'owner', label: 'Owner / account', value: DEFAULT_OWNER, hint: 'Used for reads. Connect a wallet to use your address.' }),
-  receiver: (): Field => ({ key: 'receiver', label: 'Receiver', value: '', hint: 'Leave blank to send to the signing wallet. Only set this to send tokens to someone else.' }),
-  amount: (value = '1'): Field => ({ key: 'amount', label: 'Amount', value, hint: 'Human token amount; SDK converts to 7-decimal base units.' }),
-  shares: (value = '1'): Field => ({ key: 'shares', label: 'SR shares', value }),
-  srIn: (value = '1'): Field => ({ key: 'srIn', label: 'SR in', value }),
-  ptIn: (value = '1'): Field => ({ key: 'ptIn', label: 'PT in', value }),
-  ytIn: (value = '1'): Field => ({ key: 'ytIn', label: 'YT in', value }),
-  ytOut: (value = '1'): Field => ({ key: 'ytOut', label: 'YT out', value }),
-  usdcIn: (value = '1'): Field => ({ key: 'usdcIn', label: 'USDC in', value }),
-  minSharesOut: (): Field => ({ key: 'minSharesOut', label: 'Min SR out', value: '0' }),
-  minUnderlyingOut: (): Field => ({ key: 'minUnderlyingOut', label: 'Min USDC out', value: '0' }),
-  minPtOut: (): Field => ({ key: 'minPtOut', label: 'Min PT out', value: '0' }),
-  minSrOut: (): Field => ({ key: 'minSrOut', label: 'Min SR out', value: '0' }),
-  minUsdcOut: (): Field => ({ key: 'minUsdcOut', label: 'Min USDC out', value: '0' }),
-  maxSrIn: (): Field => ({ key: 'maxSrIn', label: 'Max SR in (optional)', value: '', hint: 'Blank uses the SDK’s quote + 3% YT authorization pad.' }),
-  slippage: (): Field => ({ key: 'slippageBps', label: 'Slippage bps', value: '100' }),
-  deadline: (): Field => ({ key: 'deadlineLedger', label: 'Deadline ledger', value: '0', hint: '0 disables the contract deadline.' }),
+  amount: (value = '1'): Field => ({ key: 'amount', label: 'Amount in (series asset)', value, hint: 'Human amount of USDC (Blend) or USTRY (USTRY). The SDK converts to 7-decimal base units.' }),
+  pt: (value = '1'): Field => ({ key: 'pt', label: 'PT', value, hint: 'On a USTRY series PT and YT amounts are USD face.' }),
+  yt: (value = '1'): Field => ({ key: 'yt', label: 'YT', value }),
+  ptOptional: (): Field => ({ key: 'pt', label: 'PT (optional)', value: '', hint: 'Blank redeems everything redeemable right now.' }),
+  minPtOut: (): Field => ({ key: 'minPtOut', label: 'Min PT out (optional)', value: '', hint: 'Blank derives the floor from the quote and slippage.' }),
+  minAmountOut: (): Field => ({ key: 'minAmountOut', label: 'Min asset out (optional)', value: '', hint: 'Blank derives the floor from the quote and slippage.' }),
+  maxAmountIn: (): Field => ({ key: 'maxAmountIn', label: 'Max asset in (optional)', value: '', hint: 'Blank derives the ceiling from the quote and slippage.' }),
+  slippage: (): Field => ({ key: 'slippageBps', label: 'Slippage bps', value: '100', hint: '100 = 1%.' }),
   receipt: (): Field => ({ key: 'receiptId', label: 'Receipt ID', value: '0', kind: 'number' }),
-  scan: (): Field => ({ key: 'maxScan', label: 'Max receipt scan', value: '20', kind: 'number' }),
-  token: (): Field => ({ key: 'token', label: 'Token', value: 'USDC', kind: 'select', options: ['USDC', 'SR', 'PT', 'YT'] }),
-  rawShares: (): Field => ({ key: 'rawShares', label: 'Raw SR shares', value: '10000000' }),
-  rawRate: (): Field => ({ key: 'rawRate', label: 'Raw scalar-12 rate', value: '1000000000000' }),
-  minShares: (): Field => ({ key: 'minShares', label: 'Min LP shares', value: '0', hint: 'Positive values require the latest market ABI; 0 remains compatible with the deployed market.' }),
+  seriesIds: (): Field => ({ key: 'series', label: 'Series ids (optional)', value: '', hint: 'Comma separated. Blank scans every series, live and matured.' }),
+  source: (): Field => ({ key: 'source', label: 'Source', value: 'any', kind: 'select', options: ['any', 'blend', 'ustry'] }),
+  status: (): Field => ({ key: 'status', label: 'Status', value: 'any', kind: 'select', options: ['any', 'live', 'matured'] }),
 };
 
+/** Quote controls take a trade size; write controls sign. Both go through the selected series. */
 const actions: Action[] = [
-  { group: 'SR', title: 'SR state', method: 'sr.getState()', mode: 'READ', run: () => spield().sr.getState() },
-  { group: 'SR', title: 'Exchange rate', method: 'sr.getExchangeRate()', mode: 'READ', run: () => spield().sr.getExchangeRate() },
-  { group: 'SR', title: 'SR balance', method: 'sr.getBalance()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().sr.getBalance({ owner: owner(v) }) },
-  { group: 'SR', title: 'Underlying value', method: 'sr.getAssetsOf()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().sr.getAssetsOf({ owner: owner(v) }) },
-  { group: 'SR', title: 'Preview deposit', method: 'sr.previewDeposit()', mode: 'READ', fields: [fields.amount()], run: (v) => spield().sr.previewDeposit({ amount: v.amount }) },
-  { group: 'SR', title: 'Preview redeem', method: 'sr.previewRedeem()', mode: 'READ', fields: [fields.shares()], run: (v) => spield().sr.previewRedeem({ shares: v.shares }) },
-  { group: 'SR', title: 'Realizable rate (honest)', method: 'sr.getRealizableRate()', mode: 'READ', note: 'The honest twin of the exchange rate: total assets that ACTUALLY exist / total SR. `exchange_rate` is a high-water mark and over-states after a Blend loss. This one keeps answering while exits are frozen.', run: () => spield().sr.getRealizableRate() },
-  { group: 'SR', title: 'Realizable value of shares', method: 'sr.getRealizableValue()', mode: 'READ', fields: [fields.shares()], note: 'A holder\u2019s actual pro-rata claim \u2014 compare against Preview redeem, which quotes the high-water number.', run: (v) => spield().sr.getRealizableValue({ shares: v.shares }) },
-  { group: 'SR', title: 'Convert SR to USDC', method: 'sr.srToUnderlying()', mode: 'LOCAL', fields: [fields.rawShares(), fields.rawRate()], run: (v) => ({ raw: spield().sr.srToUnderlying(raw(v.rawShares), raw(v.rawRate)), formatted: fromBaseUnits(spield().sr.srToUnderlying(raw(v.rawShares), raw(v.rawRate))) }) },
-  { group: 'SR', title: 'Convert USDC to SR', method: 'sr.underlyingToSr()', mode: 'LOCAL', fields: [fields.rawShares(), fields.rawRate()], run: (v) => ({ raw: spield().sr.underlyingToSr(raw(v.rawShares), raw(v.rawRate)), formatted: fromBaseUnits(spield().sr.underlyingToSr(raw(v.rawShares), raw(v.rawRate))) }) },
-  { group: 'SR', title: 'Deposit USDC → SR', method: 'sr.deposit()', mode: 'WRITE', fields: [fields.amount(), fields.receiver(), fields.minSharesOut()], run: (v) => spield().sr.deposit({ amount: v.amount, receiver: v.receiver || undefined, minSharesOut: v.minSharesOut }) },
-  { group: 'SR', title: 'Redeem SR → USDC', method: 'sr.redeem()', mode: 'WRITE', fields: [fields.shares(), fields.receiver(), fields.minUnderlyingOut()], run: (v) => spield().sr.redeem({ shares: v.shares, receiver: v.receiver || undefined, minUnderlyingOut: v.minUnderlyingOut }) },
-  { group: 'SR', title: 'Partial redeem', method: 'sr.redeemPartial()', mode: 'WRITE', fields: [fields.shares(), fields.receiver(), fields.minUnderlyingOut()], note: 'Useful during an underlying liquidity crunch; the contract clamps the exit.', run: (v) => spield().sr.redeemPartial({ shares: v.shares, receiver: v.receiver || undefined, minUnderlyingOut: v.minUnderlyingOut }) },
-  { group: 'SR', title: 'Sync rate', method: 'sr.syncRate()', mode: 'WRITE', note: 'Permissionless rate high-water update; moves no user funds.', run: () => spield().sr.syncRate() },
-  { group: 'SR', title: 'Keep SR balance alive', method: 'sr.bumpHolder()', mode: 'WRITE', fields: [fields.owner()], note: 'Latest contract ABI only. Permissionless TTL extension; moves no funds.', run: (v) => spield().sr.bumpHolder({ owner: owner(v) }) },
+  // ---- Series
+  {
+    group: 'Series', title: 'List series', method: 'listSeries()', mode: 'LOCAL', fields: [fields.source(), fields.status()],
+    note: 'No network call. Newest maturity first.',
+    run: (v) => spield().listSeries({
+      source: v.source === 'any' ? undefined : (v.source as SeriesSource),
+      status: v.status === 'any' ? undefined : (v.status as SeriesStatus),
+    }),
+  },
+  { group: 'Series', title: 'Series summary', method: 'series.summary()', mode: 'LOCAL', note: 'Static facts for the selected series. Status and days to maturity follow the clock.', run: () => current().summary() },
+  { group: 'Series', title: 'Market info', method: 'series.getInfo()', mode: 'READ', note: 'Implied APY, PT price, liquidity, TVL, deposit cap, plus `actions` and `warnings`.', run: async () => { const info = await current().getInfo(); renderStatus(info.actions, info.warnings); return info; } },
+  { group: 'Series', title: 'Position', method: 'series.getPosition()', mode: 'READ', fields: [fields.owner()], run: (v) => current().getPosition({ owner: owner(v) }) },
+  { group: 'Series', title: 'Ensure trustlines', method: 'series.ensureTrustlines()', mode: 'WRITE', note: 'Resolves to null when nothing was missing. Writes that deliver PT or USTRY add the trustline for you.', run: () => current().ensureTrustlines() },
 
-  { group: 'Blend strategy', title: 'Strategy state', method: 'strategy.getState()', mode: 'READ', run: () => spield().strategy.getState() },
-  { group: 'Blend strategy', title: 'Available liquidity', method: 'strategy.getAvailableLiquidity()', mode: 'READ', run: () => spield().strategy.getAvailableLiquidity() },
-  { group: 'Blend strategy', title: 'Rate bound', method: 'strategy.getRateBound()', mode: 'READ', run: () => spield().strategy.getRateBound() },
-  { group: 'Blend strategy', title: 'Claimable BLND', method: 'strategy.getClaimableEmissions()', mode: 'READ', note: 'Reads 0 today: Blend allocates emissions to XLM suppliers and USDC borrowers, not USDC suppliers. Allocations rotate each cycle, so this will not necessarily stay 0.', run: () => spield().strategy.getClaimableEmissions() },
-  { group: 'Blend strategy', title: 'Position value (unguarded)', method: 'strategy.getPositionValueUnguarded()', mode: 'READ', note: 'What the whole Blend position is really worth \u2014 live rate, no monotonicity guard. Unlike Position value, this still answers during a rate-decrease freeze.', run: () => spield().strategy.getPositionValueUnguarded() },
-  { group: 'Blend strategy', title: 'Position value', method: 'strategy.getPositionValue()', mode: 'READ', fields: [fields.shares()], run: (v) => spield().strategy.getPositionValue({ shares: v.shares }) },
+  // ---- Lock a fixed rate
+  { group: 'Fixed rate (PT)', title: 'Quote buy PT', method: 'series.quoteBuyPt()', mode: 'READ', verb: 'buyPt', fields: [fields.amount('10')], run: (v) => current().quoteBuyPt({ amount: v.amount }) },
+  { group: 'Fixed rate (PT)', title: 'Buy PT', method: 'series.buyPt()', mode: 'WRITE', verb: 'buyPt', fields: [fields.amount('10'), fields.minPtOut(), fields.slippage()], note: 'Adds the PT trustline first when the wallet lacks it (one extra signature).', run: (v, onProgress) => current().buyPt({ amount: v.amount, minPtOut: optional(v.minPtOut), slippageBps: integer(v.slippageBps, 100), onProgress }) },
+  { group: 'Fixed rate (PT)', title: 'Quote sell PT', method: 'series.quoteSellPt()', mode: 'READ', verb: 'sellPt', fields: [fields.pt()], run: (v) => current().quoteSellPt({ pt: v.pt }) },
+  { group: 'Fixed rate (PT)', title: 'Sell PT', method: 'series.sellPt()', mode: 'WRITE', verb: 'sellPt', fields: [fields.pt(), fields.minAmountOut(), fields.slippage()], note: 'Exits a fixed-rate position before maturity.', run: (v, onProgress) => current().sellPt({ pt: v.pt, minAmountOut: optional(v.minAmountOut), slippageBps: integer(v.slippageBps, 100), onProgress }) },
 
-  { group: 'Yield engine / YT', title: 'Yield state', method: 'yield.getState()', mode: 'READ', run: () => spield().yield.getState() },
-  { group: 'Yield engine / YT', title: 'Yield solvency', method: 'yield.getSolvency()', mode: 'READ', run: () => spield().yield.getSolvency() },
-  { group: 'Yield engine / YT', title: 'YT balance', method: 'yield.getYtBalance()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().yield.getYtBalance({ owner: owner(v) }) },
-  { group: 'Yield engine / YT', title: 'Claimable interest', method: 'yield.getClaimableInterest()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().yield.getClaimableInterest({ owner: owner(v) }) },
-  { group: 'Yield engine / YT', title: 'Holder interest', method: 'yield.getInterest()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().yield.getInterest({ owner: owner(v) }) },
-  { group: 'Yield engine / YT', title: 'Mint PT + YT', method: 'yield.mintPy()', mode: 'WRITE', fields: [fields.srIn(), fields.receiver()], note: 'Requires SR and a PT trustline for the receiver.', run: (v) => spield().yield.mintPy({ srIn: v.srIn, receiver: v.receiver || undefined }) },
-  { group: 'Yield engine / YT', title: 'Redeem PT + YT', method: 'yield.redeemPy()', mode: 'WRITE', fields: [fields.amount(), fields.receiver()], run: (v) => spield().yield.redeemPy({ amount: v.amount, receiver: v.receiver || undefined }) },
-  { group: 'Yield engine / YT', title: 'Claim yield to SR', method: 'yield.claimYield()', mode: 'WRITE', run: () => spield().yield.claimYield() },
-  { group: 'Yield engine / YT', title: 'Transfer YT', method: 'yield.transferYt()', mode: 'WRITE', fields: [fields.receiver(), fields.amount()], note: 'The engine settles both holders’ interest before transfer.', run: (v) => spield().yield.transferYt({ to: v.receiver, amount: v.amount }) },
-  { group: 'Yield engine / YT', title: 'Stamp expiry index', method: 'yield.stampExpiryIndex()', mode: 'WRITE', note: 'Permissionless; only succeeds at/after expiry.', run: () => spield().yield.stampExpiryIndex() },
-  { group: 'Yield engine / YT', title: 'Keep YT holder alive', method: 'yield.bumpHolder()', mode: 'WRITE', fields: [fields.owner()], note: 'The latest ABI extends both the YT balance and interest-record TTL.', run: (v) => spield().yield.bumpHolder({ owner: owner(v) }) },
+  // ---- Fixed-rate vault (Blend)
+  { group: 'Fixed-rate vault', title: 'Quote deposit', method: 'series.fixedRate.quote()', mode: 'READ', only: 'blend', verb: 'fixedRateDeposit', fields: [fields.amount('10')], run: (v) => blend().fixedRate.quote({ amount: v.amount }) },
+  { group: 'Fixed-rate vault', title: 'Deposit', method: 'series.fixedRate.deposit()', mode: 'WRITE', only: 'blend', verb: 'fixedRateDeposit', fields: [fields.amount('10')], note: 'No PT and no trustline. After maturity the receipt shows in Position.', run: (v, onProgress) => blend().fixedRate.deposit({ amount: v.amount, onProgress }) },
+  { group: 'Fixed-rate vault', title: 'Redeem receipt', method: 'series.fixedRate.redeem()', mode: 'WRITE', only: 'blend', fields: [fields.receipt()], note: 'Matured receipts only. A large receipt may need more than one call: check `remaining` in Position.', run: (v, onProgress) => blend().fixedRate.redeem({ receiptId: integer(v.receiptId), onProgress }) },
 
-  { group: 'PT / SR market', title: 'Market stats', method: 'market.getStats()', mode: 'READ', run: () => spield().market.getStats() },
-  { group: 'PT / SR market', title: 'LP position', method: 'market.getLpPosition()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().market.getLpPosition({ owner: owner(v) }) },
-  { group: 'PT / SR market', title: 'Quote buy PT', method: 'market.quoteBuyPt()', mode: 'READ', fields: [fields.srIn()], run: (v) => spield().market.quoteBuyPt({ srIn: v.srIn }) },
-  { group: 'PT / SR market', title: 'Quote sell PT', method: 'market.quoteSellPt()', mode: 'READ', fields: [fields.ptIn()], run: (v) => spield().market.quoteSellPt({ ptIn: v.ptIn }) },
-  { group: 'PT / SR market', title: 'Quote buy YT', method: 'market.quoteBuyYt()', mode: 'READ', fields: [fields.ytOut()], run: (v) => spield().market.quoteBuyYt({ ytOut: v.ytOut }) },
-  { group: 'PT / SR market', title: 'Quote sell YT', method: 'market.quoteSellYt()', mode: 'READ', fields: [fields.ytIn()], run: (v) => spield().market.quoteSellYt({ ytIn: v.ytIn }) },
-  { group: 'PT / SR market', title: 'Buy PT with SR', method: 'market.buyPt()', mode: 'WRITE', fields: [fields.srIn(), fields.minPtOut(), fields.deadline()], run: (v) => spield().market.buyPt({ srIn: v.srIn, minPtOut: v.minPtOut, deadlineLedger: integer(v.deadlineLedger) }) },
-  { group: 'PT / SR market', title: 'Sell PT for SR', method: 'market.sellPt()', mode: 'WRITE', fields: [fields.ptIn(), fields.minSrOut(), fields.deadline()], run: (v) => spield().market.sellPt({ ptIn: v.ptIn, minSrOut: v.minSrOut, deadlineLedger: integer(v.deadlineLedger) }) },
-  { group: 'PT / SR market', title: 'Buy exact YT', method: 'market.buyYt()', mode: 'WRITE', fields: [fields.ytOut(), fields.maxSrIn(), fields.deadline()], note: 'Blank max SR uses the SDK’s live-safe 3% pad and automatic refund behavior.', run: (v) => spield().market.buyYt({ ytOut: v.ytOut, maxSrIn: optionalAmount(v.maxSrIn), deadlineLedger: integer(v.deadlineLedger) }) },
-  { group: 'PT / SR market', title: 'Sell YT for SR', method: 'market.sellYt()', mode: 'WRITE', fields: [fields.ytIn(), fields.minSrOut(), fields.deadline()], run: (v) => spield().market.sellYt({ ytIn: v.ytIn, minSrOut: v.minSrOut, deadlineLedger: integer(v.deadlineLedger) }) },
-  { group: 'PT / SR market', title: 'Add liquidity', method: 'market.addLiquidity()', mode: 'WRITE', fields: [fields.ptIn(), fields.srIn(), fields.minShares()], run: (v) => spield().market.addLiquidity({ ptIn: v.ptIn, srIn: v.srIn, minShares: v.minShares }) },
-  { group: 'PT / SR market', title: 'Remove liquidity', method: 'market.removeLiquidity()', mode: 'WRITE', fields: [fields.shares(), fields.minPtOut(), fields.minSrOut()], run: (v) => spield().market.removeLiquidity({ shares: v.shares, minPtOut: v.minPtOut, minSrOut: v.minSrOut }) },
-  { group: 'PT / SR market', title: 'Keep LP position alive', method: 'market.bumpLp()', mode: 'WRITE', fields: [fields.owner()], note: 'Latest market ABI only. Permissionless TTL extension.', run: (v) => spield().market.bumpLp({ owner: owner(v) }) },
+  // ---- Yield
+  { group: 'Yield (YT)', title: 'Quote buy YT', method: 'series.quoteBuyYt()', mode: 'READ', verb: 'buyYt', fields: [fields.yt()], note: '`amountIn` is the all-in cost in the series asset.', run: (v) => current().quoteBuyYt({ yt: v.yt }) },
+  { group: 'Yield (YT)', title: 'Buy YT', method: 'series.buyYt()', mode: 'WRITE', verb: 'buyYt', fields: [fields.yt(), fields.maxAmountIn(), fields.slippage()], note: 'Blend: two signatures (wrap USDC, then buy). USTRY: one. Needs a fresh NAV on USTRY.', run: (v, onProgress) => current().buyYt({ yt: v.yt, maxAmountIn: optional(v.maxAmountIn), slippageBps: integer(v.slippageBps, 100), onProgress }) },
+  { group: 'Yield (YT)', title: 'Quote sell YT', method: 'series.quoteSellYt()', mode: 'READ', verb: 'sellYt', fields: [fields.yt()], run: (v) => current().quoteSellYt({ yt: v.yt }) },
+  { group: 'Yield (YT)', title: 'Sell YT', method: 'series.sellYt()', mode: 'WRITE', verb: 'sellYt', fields: [fields.yt(), fields.minAmountOut(), fields.slippage()], note: 'Blend: two signatures (sell for SR, then unwrap to USDC).', run: (v, onProgress) => current().sellYt({ yt: v.yt, minAmountOut: optional(v.minAmountOut), slippageBps: integer(v.slippageBps, 100), onProgress }) },
 
-  { group: 'Fixed-rate vault', title: 'Vault stats', method: 'vault.getStats()', mode: 'READ', run: () => spield().vault.getStats() },
-  { group: 'Fixed-rate vault', title: 'Fixed-rate quote', method: 'vault.quoteFixedRate()', mode: 'READ', fields: [fields.amount('100')], run: (v) => spield().vault.quoteFixedRate({ amount: v.amount }) },
-  { group: 'Fixed-rate vault', title: 'Get receipt', method: 'vault.getReceipt()', mode: 'READ', fields: [fields.receipt()], run: (v) => spield().vault.getReceipt({ receiptId: integer(v.receiptId) }) },
-  { group: 'Fixed-rate vault', title: 'Receipt remaining', method: 'vault.getRedeemRemaining()', mode: 'READ', fields: [fields.receipt()], note: 'Uses redeem_remaining on the latest ABI and derives it from the receipt on the deployed old ABI.', run: (v) => spield().vault.getRedeemRemaining({ receiptId: integer(v.receiptId) }) },
-  { group: 'Fixed-rate vault', title: 'Vault surplus', method: 'vault.getSurplus()', mode: 'READ', note: 'Returns null until the latest vault ABI is deployed.', run: () => spield().vault.getSurplus() },
-  { group: 'Fixed-rate vault', title: 'Owner receipts', method: 'vault.getOwnerReceipts()', mode: 'READ', fields: [fields.owner(), fields.scan()], run: (v) => spield().vault.getOwnerReceipts({ owner: owner(v), maxScan: integer(v.maxScan, 20) }) },
-  { group: 'Fixed-rate vault', title: 'Deposit USDC', method: 'vault.deposit()', mode: 'WRITE', fields: [fields.amount()], run: (v) => spield().vault.deposit({ amount: v.amount }) },
-  { group: 'Fixed-rate vault', title: 'Redeem receipt', method: 'vault.redeemReceipt()', mode: 'WRITE', fields: [fields.receipt()], run: (v) => spield().vault.redeemReceipt({ receiptId: integer(v.receiptId) }) },
-  { group: 'Fixed-rate vault', title: 'Harvest vault yield', method: 'vault.harvest()', mode: 'WRITE', note: 'Permissionless upkeep. The v2 ABI takes no arguments.', run: () => spield().vault.harvest() },
-  { group: 'Fixed-rate vault', title: 'Keep receipt alive', method: 'vault.bumpReceipt()', mode: 'WRITE', fields: [fields.receipt()], note: 'Permissionless TTL extension.', run: (v) => spield().vault.bumpReceipt({ receiptId: integer(v.receiptId) }) },
+  // ---- Maturity
+  { group: 'Redeem and claim', title: 'Redeem', method: 'series.redeem()', mode: 'WRITE', verb: 'redeem', fields: [fields.ptOptional(), fields.slippage()], note: 'After maturity PT alone redeems. Before it, PT needs an equal amount of YT. A matured USTRY series is finalized first (an extra signature).', run: (v, onProgress) => current().redeem({ pt: optional(v.pt), slippageBps: integer(v.slippageBps, 100), onProgress }) },
+  { group: 'Redeem and claim', title: 'Claim yield', method: 'series.claimYield()', mode: 'WRITE', verb: 'claimYield', fields: [fields.slippage()], note: 'Paid in the series asset. On USTRY a sync step may run first.', run: (v, onProgress) => current().claimYield({ slippageBps: integer(v.slippageBps, 100), onProgress }) },
 
-  { group: 'USDC router', title: 'Quote buy PT', method: 'router.quoteBuyPt()', mode: 'READ', fields: [fields.usdcIn()], run: (v) => spield().router.quoteBuyPt({ usdcIn: v.usdcIn }) },
-  { group: 'USDC router', title: 'Quote buy YT', method: 'router.quoteBuyYt()', mode: 'READ', fields: [fields.ytOut()], run: (v) => spield().router.quoteBuyYt({ ytOut: v.ytOut }) },
-  { group: 'USDC router', title: 'Quote sell PT', method: 'router.quoteSellPt()', mode: 'READ', fields: [fields.ptIn()], run: (v) => spield().router.quoteSellPt({ ptIn: v.ptIn }) },
-  { group: 'USDC router', title: 'Quote sell YT', method: 'router.quoteSellYt()', mode: 'READ', fields: [fields.ytIn()], run: (v) => spield().router.quoteSellYt({ ytIn: v.ytIn }) },
-  { group: 'USDC router', title: 'Quote redeem PT/YT', method: 'router.quoteRedeemPy()', mode: 'READ', fields: [fields.amount()], run: (v) => spield().router.quoteRedeemPy({ amount: v.amount }) },
-  { group: 'USDC router', title: 'Quote yield claim', method: 'router.quoteClaimYield()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().router.quoteClaimYield({ owner: owner(v) }) },
-  { group: 'USDC router', title: 'Buy PT with USDC', method: 'router.buyPt()', mode: 'WRITE', fields: [fields.usdcIn(), fields.minPtOut(), fields.slippage(), fields.deadline()], run: (v) => spield().router.buyPt({ usdcIn: v.usdcIn, minPtOut: optionalAmount(v.minPtOut), slippageBps: integer(v.slippageBps, 100), deadlineLedger: integer(v.deadlineLedger) }) },
-  { group: 'USDC router', title: 'Sell PT for USDC', method: 'router.sellPt()', mode: 'WRITE', fields: [fields.ptIn(), fields.minUsdcOut(), fields.slippage(), fields.deadline()], run: (v) => spield().router.sellPt({ ptIn: v.ptIn, minUsdcOut: optionalAmount(v.minUsdcOut), slippageBps: integer(v.slippageBps, 100), deadlineLedger: integer(v.deadlineLedger) }) },
-  { group: 'USDC router', title: 'Redeem PT/YT to USDC', method: 'router.redeemPy()', mode: 'WRITE', fields: [fields.amount(), fields.minUsdcOut(), fields.slippage()], run: (v) => spield().router.redeemPy({ amount: v.amount, minUsdcOut: optionalAmount(v.minUsdcOut), slippageBps: integer(v.slippageBps, 100) }) },
-  { group: 'USDC router', title: 'Claim yield to USDC', method: 'router.claimYield()', mode: 'WRITE', fields: [fields.minUsdcOut(), fields.slippage()], run: (v) => spield().router.claimYield({ minUsdcOut: optionalAmount(v.minUsdcOut), slippageBps: integer(v.slippageBps, 100) }) },
+  // ---- USTRY NAV
+  { group: 'NAV feed', title: 'NAV status', method: 'series.getNav()', mode: 'READ', only: 'ustry', note: 'New PT and YT are priced by this feed. When `fresh` is false, actions that mint pause. Exits never wait on it.', run: () => ustry().getNav() },
 
-  { group: 'Tokens', title: 'Token balance', method: 'tokens.getBalance()', mode: 'READ', fields: [fields.owner(), fields.token()], run: (v) => spield().tokens.getBalance({ owner: owner(v), token: v.token as SrTokenKey }) },
-  { group: 'Tokens', title: 'All balances', method: 'tokens.getBalances()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().tokens.getBalances({ owner: owner(v) }) },
-  { group: 'Tokens', title: 'PT trustline status', method: 'tokens.getPtTrustline()', mode: 'READ', fields: [fields.owner()], run: (v) => spield().tokens.getPtTrustline({ owner: owner(v) }) },
-  { group: 'Tokens', title: 'Ensure PT trustline', method: 'tokens.ensurePtTrustline()', mode: 'WRITE', note: 'The only v2 trustline action. Do not create a YT trustline.', run: () => spield().tokens.ensurePtTrustline() },
-
-  { group: 'Portfolio / protocol', title: 'Portfolio', method: 'portfolio.getPortfolio()', mode: 'READ', fields: [fields.owner(), fields.scan()], run: (v) => spield().portfolio.getPortfolio({ owner: owner(v), maxReceiptScan: integer(v.maxScan, 20) }) },
-  { group: 'Portfolio / protocol', title: 'Protocol health', method: 'protocol.getHealth()', mode: 'READ', run: () => spield().protocol.getHealth() },
-  { group: 'Portfolio / protocol', title: 'Protocol solvency', method: 'protocol.getSolvency()', mode: 'READ', run: () => spield().protocol.getSolvency() },
-  { group: 'Two-step YT routes', title: 'YT cost from USDC', method: 'buyYtFromUsdc.quote', mode: 'READ', fields: [fields.ytOut()], run: (v) => spield().quoteBuyYtFromUsdc({ ytOut: v.ytOut }) },
-  { group: 'Two-step YT routes', title: 'Buy YT from USDC', method: 'buyYtFromUsdc()', mode: 'WRITE', fields: [fields.ytOut()], note: 'Uses one or two wallet signatures: optional SR wrap, then buy exact YT.', run: async (v) => {
-    const progress: string[] = [];
-    const result = await spield().buyYtFromUsdc({ ytOut: v.ytOut, onProgress: (step, index, total) => progress.push(`${step} ${index}/${total}`) });
-    return { progress, result };
+  // ---- Portfolio
+  { group: 'Portfolio', title: 'Portfolio', method: 'getPortfolio()', mode: 'READ', fields: [fields.owner(), fields.seriesIds()], note: 'Non-empty positions across series, with totals per asset. A series that fails to read is listed in `errors`.', run: (v) => {
+    const ids = (v.series ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    return spield().getPortfolio({ owner: owner(v), series: ids.length ? ids : undefined });
   } },
-  { group: 'Two-step YT routes', title: 'Sell YT to USDC', method: 'sellYtToUsdc()', mode: 'WRITE', fields: [fields.ytIn()], note: 'Uses two wallet signatures: sell YT to SR, then unwrap actual SR proceeds.', run: async (v) => {
-    const progress: string[] = [];
-    const result = await spield().sellYtToUsdc({ ytIn: v.ytIn, onProgress: (step, index, total) => progress.push(`${step} ${index}/${total}`) });
-    return { progress, result };
-  } },
+
+  // ---- Utilities
   { group: 'Utilities', title: 'Amount conversion', method: 'toBaseUnits() / fromBaseUnits()', mode: 'LOCAL', fields: [fields.amount('1.2345678')], run: (v) => {
     const baseUnits = toBaseUnits(v.amount);
     return { input: v.amount, baseUnits, roundTrip: fromBaseUnits(baseUnits) };
@@ -184,9 +160,9 @@ app.innerHTML = `
   <main>
     <header class="topbar">
       <div>
-        <p class="eyebrow">Spield SDK · Testnet</p>
+        <p class="eyebrow">Spield SDK 0.5 · Testnet</p>
         <h1>SDK Test Console</h1>
-        <p class="subtle">Current SR stack only · ${actions.length} callable test controls</p>
+        <p class="subtle">Series API · ${actions.length} callable test controls</p>
       </div>
       <div class="wallet-panel">
         <span id="wallet-status">Read-only mode</span>
@@ -199,11 +175,26 @@ app.innerHTML = `
     <section class="notice">
       <strong>Use a disposable Testnet wallet.</strong>
       READ controls simulate contract calls. WRITE controls request a real wallet signature through the Protocol frontend wallet connector and submit a Testnet transaction.
-      Inputs are editable; start with small values. The default owner is the deployed testnet admin/LP for useful read data.
+      Every control runs against the series chosen below. Inputs are editable; start with small values. The default owner is a Testnet account that holds positions, so reads return data.
     </section>
 
-    <details class="contracts" open>
-      <summary>Current Testnet contract configuration</summary>
+    <section class="series-panel" aria-label="Series">
+      <div class="series-pick">
+        <label class="field">
+          <span>Series</span>
+          <select id="series-picker"></select>
+        </label>
+        <button id="refresh-info" type="button" class="ghost">Refresh market info</button>
+      </div>
+      <div class="series-status">
+        <div id="series-facts" class="series-facts"></div>
+        <div id="action-chips" class="chips" aria-label="Open actions"></div>
+        <ul id="series-warnings" class="warnings"></ul>
+      </div>
+    </section>
+
+    <details class="contracts">
+      <summary>Selected series configuration</summary>
       <pre id="contract-config"></pre>
     </details>
 
@@ -225,13 +216,10 @@ app.innerHTML = `
           <button id="clear-log" type="button" class="ghost">Clear</button>
         </div>
         <div id="log" class="log"><p class="log-empty">Run an action to inspect its exact SDK result.</p></div>
-      </div>
+      </section>
     </div>
   </main>
 `;
-
-const configPre = document.querySelector<HTMLPreElement>('#contract-config');
-if (configPre) configPre.textContent = pretty({ contracts: network.contracts, assets: network.assets });
 
 const walletPicker = document.querySelector<HTMLSelectElement>('#wallet-picker');
 if (walletPicker) {
@@ -242,6 +230,23 @@ if (walletPicker) {
     walletPicker.append(option);
   }
 }
+
+// ---- Series picker: built from listSeries(), so a new series in the registry shows up on its own.
+const seriesPicker = document.querySelector<HTMLSelectElement>('#series-picker');
+if (seriesPicker) {
+  for (const s of readClient.listSeries()) {
+    const option = document.createElement('option');
+    option.value = s.id;
+    option.textContent = `${s.name} · ${s.asset} · ${s.status === 'live' ? `${s.daysToMaturity}d left` : 'matured'}`;
+    option.selected = s.id === selectedSeriesId;
+    seriesPicker.append(option);
+  }
+  seriesPicker.addEventListener('change', () => {
+    selectedSeriesId = seriesPicker.value;
+    void onSeriesChanged();
+  });
+}
+document.querySelector<HTMLButtonElement>('#refresh-info')?.addEventListener('click', () => void refreshInfo());
 
 const actionRoot = document.querySelector<HTMLDivElement>('#actions');
 if (!actionRoot) throw new Error('Action root not found.');
@@ -255,7 +260,7 @@ for (const action of actions) {
 for (const [group, items] of grouped) {
   const section = document.createElement('section');
   section.className = 'action-group';
-  section.innerHTML = `<div class="group-title"><p class="eyebrow">SDK namespace</p><h2>${escapeHtml(group)}</h2><span>${items.length} controls</span></div><div class="action-grid"></div>`;
+  section.innerHTML = `<div class="group-title"><p class="eyebrow">SDK area</p><h2>${escapeHtml(group)}</h2><span>${items.length} controls</span></div><div class="action-grid"></div>`;
   const grid = section.querySelector<HTMLDivElement>('.action-grid');
   if (!grid) continue;
   for (const action of items) grid.append(renderAction(action));
@@ -320,11 +325,73 @@ document.querySelector<HTMLButtonElement>('#clear-log')?.addEventListener('click
   if (log) log.innerHTML = '<p class="log-empty">Run an action to inspect its exact SDK result.</p>';
 });
 
+void onSeriesChanged();
+
+/** Show the static summary at once, then the live `getInfo()` read. */
+async function onSeriesChanged() {
+  const summary = current().summary();
+  const config = TESTNET_SERIES.find((c) => c.id === selectedSeriesId);
+  const configPre = document.querySelector<HTMLPreElement>('#contract-config');
+  if (configPre) configPre.textContent = pretty({ network: network.networkName, summary, config });
+
+  const facts = document.querySelector<HTMLDivElement>('#series-facts');
+  if (facts) {
+    facts.innerHTML = [
+      ['source', summary.source],
+      ['asset', summary.asset],
+      ['matures', summary.maturityDate.toISOString().slice(0, 10)],
+      ['status', summary.status === 'live' ? `live, ${summary.daysToMaturity} days left` : 'matured'],
+    ].map(([k, v]) => `<span><em>${k}</em> ${escapeHtml(v)}</span>`).join('');
+  }
+
+  // Controls that only apply to one source disappear for the other.
+  document.querySelectorAll<HTMLElement>('.action-card[data-only]').forEach((card) => {
+    card.hidden = card.dataset.only !== summary.source;
+  });
+  document.querySelectorAll<HTMLElement>('.action-group').forEach((group) => {
+    group.hidden = !group.querySelector('.action-card:not([hidden])');
+  });
+  await refreshInfo();
+}
+
+/**
+ * `getInfo().actions` says what works right now and `warnings` says why not. Closed controls are
+ * dimmed but stay runnable, so the console can also show the SDK's own refusal.
+ */
+async function refreshInfo() {
+  const chips = document.querySelector<HTMLDivElement>('#action-chips');
+  if (chips) chips.innerHTML = '<span class="chip pending">reading market info…</span>';
+  try {
+    const info = await current().getInfo();
+    renderStatus(info.actions, info.warnings);
+  } catch (error) {
+    if (chips) chips.innerHTML = '<span class="chip closed">market info failed</span>';
+    addLog('error', 'getInfo() failed', error);
+  }
+}
+
+function renderStatus(open: SeriesActions, warnings: string[]) {
+  const chips = document.querySelector<HTMLDivElement>('#action-chips');
+  if (chips) {
+    chips.innerHTML = (Object.entries(open) as [keyof SeriesActions, boolean][])
+      .map(([name, on]) => `<span class="chip ${on ? 'open' : 'closed'}">${name}</span>`)
+      .join('');
+  }
+  const list = document.querySelector<HTMLUListElement>('#series-warnings');
+  if (list) list.innerHTML = warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('');
+  document.querySelectorAll<HTMLElement>('.action-card[data-verb]').forEach((card) => {
+    const verb = card.dataset.verb as keyof SeriesActions;
+    card.classList.toggle('closed', open[verb] === false);
+  });
+}
+
 function renderAction(action: Action): HTMLElement {
   actionNumber += 1;
   const id = `action-${actionNumber}`;
   const card = document.createElement('article');
   card.className = `action-card ${action.mode.toLowerCase()}`;
+  if (action.verb) card.dataset.verb = action.verb;
+  if (action.only) card.dataset.only = action.only;
   card.innerHTML = `
     <div class="action-heading">
       <div>
@@ -333,6 +400,8 @@ function renderAction(action: Action): HTMLElement {
       </div>
       <span class="badge ${action.mode.toLowerCase()}">${action.mode}</span>
     </div>
+    ${action.only ? `<p class="only-note">${action.only === 'blend' ? 'Blend series only' : 'USTRY series only'}</p>` : ''}
+    <p class="closed-note">Closed right now for this series. Running it shows the SDK's refusal.</p>
     ${action.note ? `<p class="action-note">${escapeHtml(action.note)}</p>` : ''}
     <form id="${id}" class="action-form"></form>
   `;
@@ -353,24 +422,20 @@ function renderAction(action: Action): HTMLElement {
     button.disabled = true;
     const original = button.textContent;
     button.textContent = action.mode === 'WRITE' ? 'Awaiting wallet…' : 'Running…';
-    addLog('request', `${action.method} request`, values);
-    if (action.mode === 'WRITE') {
-      if (!walletAddress) {
-        addLog('error', `${action.method} needs a wallet`, 'Connect a wallet before running a write action.');
-        button.disabled = false;
-        button.textContent = original;
-        return;
-      }
-      const receiver = values.receiver?.trim();
-      if (receiver && receiver !== walletAddress) {
-        addLog('system', `${action.method} sends output to another account`, {
-          signer: walletAddress, receiver,
-        });
-      }
+    addLog('request', `${action.method} request`, { series: selectedSeriesId, ...values });
+    if (action.mode === 'WRITE' && !walletAddress) {
+      addLog('error', `${action.method} needs a wallet`, 'Connect a wallet before running a write action.');
+      button.disabled = false;
+      button.textContent = original;
+      return;
     }
+    // Multi-step writes (trustline, two-signature YT trades, USTRY finalize) report each step before its signature.
+    const onProgress: ProgressCallback = (step, index, total) =>
+      addLog('system', `${action.method} step ${index}/${total}`, { step });
     try {
-      const result = await action.run(values);
+      const result = await action.run(values, onProgress);
       addLog('success', `${action.method} result`, result);
+      if (action.mode === 'WRITE') void refreshInfo();
     } catch (error) {
       addLog('error', `${action.method} failed`, error);
     } finally {
@@ -403,7 +468,7 @@ function renderField(field: Field): HTMLElement {
     input.type = field.kind ?? 'text';
     input.value = field.value ?? '';
     input.autocomplete = 'off';
-    if (field.key === 'owner' || field.key === 'receiver') input.dataset.ownerInput = 'true';
+    if (field.key === 'owner') input.dataset.ownerInput = 'true';
     control = input;
   }
   label.append(control);
@@ -435,7 +500,8 @@ function setWalletStatus(text: string) {
 
 function pretty(value: unknown): string {
   if (value instanceof Error) {
-    return JSON.stringify({ name: value.name, message: value.message, ...(value as Error & { code?: string }).code ? { code: (value as Error & { code?: string }).code } : {} }, null, 2);
+    const code = (value as Error & { code?: string }).code;
+    return JSON.stringify({ name: value.name, message: value.message, ...(code ? { code } : {}) }, null, 2);
   }
   try {
     return JSON.stringify(value, (_key, item) => {

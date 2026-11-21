@@ -1,27 +1,38 @@
-# Amount Utilities Example
+# Amount Utilities
 
-Exhaustively validates the `@spield/sdk` amount helper exports — **runs fully offline**,
-no network call is made.
+Checks the `@spield/sdk` amount helpers against known values. It runs fully offline and makes no
+network call.
 
-Covers:
+Strings and numbers are human amounts (`'10.5'`). A `bigint` is already in base units. Every Spield
+token has 7 decimals.
 
 | Function | Cases |
 |---|---|
 | `toBaseUnits()` | whole, decimal, negative, whitespace, bigint passthrough, number input, custom decimals, 6 error cases |
-| `fromBaseUnits()` | positive, zero, negative, trailing-zero strip, number/string input, custom decimals |
-| Round-trip | `fromBaseUnits(toBaseUnits(x)) === x` for 8 representative values |
-| `tokenAmount()` | USDC/PT/YT, default decimals, zero, negative, string raw input |
+| `fromBaseUnits()` | positive, zero, negative, trailing-zero strip, number and string input, custom decimals |
+| Round-trip | `fromBaseUnits(toBaseUnits(x)) === x` for 7 representative values |
+| `tokenAmount()` | USDC, PT and YT symbols, default decimals, zero, negative, string raw input |
 
-50+ assertions with pass/fail reporting.
+`toBaseUnits` and `fromBaseUnits` are exported from `@spield/sdk`. `tokenAmount()` builds the
+`{ raw, formatted, decimals, symbol }` objects the SDK returns, and is exported from
+`@spield/sdk/advanced`.
+
+58 assertions with pass/fail reporting. The process exits with code 1 if any fail.
 
 ## Run
 
 ```bash
 pnpm install
-pnpm --filter spield-amount-utils-example start
+pnpm start
 ```
 
-## What you'll see
+From the SDK root, without installing the example:
+
+```bash
+npx tsx examples/amount-utils/src/main.ts
+```
+
+## What you will see
 
 ```
 ─── toBaseUnits – whole amounts ──────────────────────────────
@@ -30,19 +41,10 @@ pnpm --filter spield-amount-utils-example start
   ✓  100
   ✓  9999999
 
-─── toBaseUnits – decimal amounts ───────────────────────────
-  ✓  1.5
-  ✓  0.0000001
-  …
+...
 
-─── Round-trip ──────────────────────────────────────────────
-  ✓  "0"
-  ✓  "1"
-  ✓  "0.5"
-  …
-
-══════════════════════════════════════════════════════════
-  Results: 50 passed, 0 failed
+════════════════════════════════════════════════════════
+  Results: 58 passed, 0 failed
 
 ✓ amount-utils example complete.
 ```

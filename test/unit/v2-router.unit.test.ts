@@ -1,9 +1,9 @@
 import { scValToNative } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
-import { testnet } from '../../src/config';
 import { SpieldValidationError } from '../../src/errors';
 import { SrRouterClient } from '../../src/sr-router';
 import { FakeSoroban, testSigner } from '../helpers/fake-soroban';
+import { blend3Deployment } from '../helpers/series';
 
 const owner = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4UBSPIEWCEIC2HFSBVVI';
 const quotes: Record<string, unknown> = {
@@ -17,7 +17,7 @@ const quotes: Record<string, unknown> = {
 
 const setup = () => {
   const rpc = new FakeSoroban((method) => quotes[method]);
-  return { rpc, router: new SrRouterClient(testnet(), rpc as never, testSigner(owner)) };
+  return { rpc, router: new SrRouterClient(blend3Deployment(), rpc as never, testSigner(owner)) };
 };
 
 const args = (rpc: FakeSoroban) => rpc.writes.at(-1)?.args.map((arg) => scValToNative(arg as never));

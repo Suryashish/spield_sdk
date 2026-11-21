@@ -7,15 +7,21 @@ import {
   nativeToScVal,
   rpc,
   scValToNative,
+  StrKey,
   xdr,
 } from '@stellar/stellar-sdk';
-import { explorerTx, type SpieldNetworkConfig } from './config';
-import { SpieldContractError, SpieldRpcError, SpieldSignerError } from './errors';
+import { explorerTx, type SpieldNetwork, type SpieldNetworkConfig } from './config';
+import { SpieldContractError, SpieldRpcError, SpieldSdkError, SpieldSignerError } from './errors';
 import type { SpieldSigner } from './signer';
 import type { TransactionResult } from './types';
 
+/** Turns a raw simulation error into a plain-English message for the contracts a series uses. */
+export type ContractErrorResolver = (raw: string, method: string) => string;
+
 export type SorobanContext = {
-  network: SpieldNetworkConfig;
+  network: SpieldNetwork;
+  /** Defaults to the shared Spield (Blend stack) enum when `network` carries Blend contracts. */
+  resolveError?: ContractErrorResolver;
   signer?: SpieldSigner;
   simulationSource: string;
   confirmationTimeoutMs?: number;
@@ -27,7 +33,7 @@ export const DEFAULT_SIMULATION_SOURCE = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4U
 export const DEFAULT_CONFIRMATION_TIMEOUT_MS = 120_000;
 export const DEFAULT_CONFIRMATION_POLL_INTERVAL_MS = 1_000;
 
-export const createRpcServer = (network: SpieldNetworkConfig) =>
+export const createRpcServer = (network: Pick<SpieldNetwork, 'rpcUrl'>) =>
   new rpc.Server(network.rpcUrl, { allowHttp: network.rpcUrl.startsWith('http://') });
 
 export const i128 = (v: bigint): xdr.ScVal => nativeToScVal(v, { type: 'i128' });
@@ -67,20 +73,43 @@ export class SorobanClient {
     // Normalise those into SpieldContractError so callers can handle them cleanly.
     let sim: Awaited<ReturnType<typeof this.server.simulateTransaction>>;
     try {
-      sim = await this.server.simulateTransaction(tx);
+      sim = await this.simulateWithRetry(tx);
     } catch (err) {
-      throw new SpieldContractError(
-        `${method} response could not be parsed (SDK/protocol version mismatch): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+      if (err instanceof TypeError) {
+        throw new SpieldContractError(
+          `${method} response could not be parsed (SDK/protocol version mismatch): ${err.message}`,
+          err,
+        );
+      }
+      throw new SpieldRpcError(
+        `${method} could not reach the RPC at ${this.context.network.rpcUrl}: ${err instanceof Error ? err.message : String(err)}`,
         err,
       );
     }
     if (rpc.Api.isSimulationError(sim)) {
-      throw new SpieldContractError(`${method} failed: ${sim.error}`, sim.error);
+      const raw = simulationErrorText(sim);
+      throw new SpieldContractError(this.describeError(raw, method), raw);
     }
     const retval = sim.result?.retval;
     return (retval ? scValToNative(retval) : undefined) as T;
+  }
+
+  /**
+   * Reads are idempotent, and public RPC endpoints drop or rate-limit the odd request, so a thrown
+   * transport error is retried twice before it is reported. A `TypeError` is an XDR parse failure
+   * (SDK older than the network), which retrying cannot fix. A simulation that reports a contract
+   * error is a real answer, not a transport failure, and is never retried.
+   */
+  private async simulateWithRetry(tx: Parameters<rpc.Server['simulateTransaction']>[0]) {
+    const delays = [250, 750];
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.server.simulateTransaction(tx);
+      } catch (err) {
+        if (err instanceof TypeError || attempt >= delays.length) throw err;
+        await sleep(delays[attempt]);
+      }
+    }
   }
 
   /**
@@ -134,36 +163,115 @@ export class SorobanClient {
   ): Promise<TransactionResult> {
     if (!signer) throw new SpieldSignerError('A signer is required for write transactions.');
     const walletAddress = await signer.getAddress();
+    await this.waitForNewLedger(walletAddress);
     const contract = new Contract(contractId);
-    const sourceAccount = await this.server.getAccount(walletAddress);
+    let sourceAccount: Awaited<ReturnType<rpc.Server['getAccount']>>;
+    try {
+      sourceAccount = await this.server.getAccount(walletAddress);
+    } catch (err) {
+      throw new SpieldRpcError(
+        `Could not load account ${walletAddress}. It may not be funded yet (on Testnet, use Friendbot).`,
+        err,
+      );
+    }
     const built = new TransactionBuilder(sourceAccount, {
       fee: BASE_FEE,
       networkPassphrase: this.context.network.networkPassphrase,
     })
       .addOperation(contract.call(method, ...args))
-      .setTimeout(60)
+      .setTimeout(300)
       .build();
 
-    const sim = await this.server.simulateTransaction(built);
+    let sim: Awaited<ReturnType<rpc.Server['simulateTransaction']>>;
+    try {
+      sim = await this.server.simulateTransaction(built);
+    } catch (err) {
+      throw new SpieldRpcError(`${method} simulation could not reach the RPC: ${err instanceof Error ? err.message : String(err)}`, err);
+    }
     if (rpc.Api.isSimulationError(sim)) {
-      throw new SpieldContractError(parseContractError(sim.error, method, this.context.network), sim.error);
+      const raw = simulationErrorText(sim);
+      throw new SpieldContractError(this.describeError(raw, method), raw);
     }
     const prepared = rpc.assembleTransaction(built, sim).build();
-    const { signedTxXdr } = await signer.signTransaction(prepared.toXDR(), {
+    const { signedTxXdr } = await signWith(signer, prepared.toXDR(), {
       networkPassphrase: this.context.network.networkPassphrase,
       address: walletAddress,
     });
 
     const signed = TransactionBuilder.fromXDR(signedTxXdr, this.context.network.networkPassphrase);
-    const sent = await this.server.sendTransaction(signed);
+    let sent: Awaited<ReturnType<rpc.Server['sendTransaction']>>;
+    try {
+      sent = await this.server.sendTransaction(signed);
+    } catch (err) {
+      throw new SpieldRpcError(`Submitting ${method} failed: ${err instanceof Error ? err.message : String(err)}`, err);
+    }
     if (sent.status === 'ERROR') {
       throw new SpieldRpcError(`Submission failed: ${JSON.stringify(sent.errorResult)}`, sent.errorResult);
     }
+    if (sent.status === 'TRY_AGAIN_LATER') {
+      // The RPC did not accept it, so nothing will settle: safe to retry the action.
+      throw new SpieldRpcError(`The RPC is busy and did not accept the ${method} transaction. Nothing was submitted; try again.`, sent);
+    }
+    // PENDING and DUPLICATE both mean the network has the transaction: wait for its result.
 
-    return this.waitForConfirmation(sent.hash);
+    return this.waitForConfirmation(sent.hash, method, walletAddress);
   }
 
-  private async waitForConfirmation(hash: string): Promise<TransactionResult> {
+  /**
+   * Simulate a write only once a ledger has closed after this account's previous transaction.
+   *
+   * Spield's YT contract rewrites a holder's interest entry only when the rate has moved since its
+   * last update. Simulated in the same ledger as that update, the rate has not moved, so the entry is
+   * declared read-only; one ledger later, when the transaction applies, it has, the contract writes
+   * it, and the network rejects the transaction for touching storage outside its footprint. Waiting
+   * for the next ledger (about 5 s at most, and only right after this account's own transaction)
+   * makes the simulation see the moved rate and declare the write.
+   */
+  private async waitForNewLedger(account: string): Promise<void> {
+    const last = lastConfirmedLedger.get(account);
+    if (last === undefined) return;
+    const deadline = Date.now() + NEW_LEDGER_WAIT_MS;
+    while (Date.now() < deadline) {
+      try {
+        if ((await this.server.getLatestLedger()).sequence > last) return;
+      } catch {
+        return; // RPC trouble surfaces on the real call; never block on this check
+      }
+      await sleep(1_000);
+    }
+  }
+
+  /** Why a submitted transaction failed, from its diagnostic events, instead of a bare hash. */
+  private describeOnChainFailure(result: { diagnosticEventsXdr?: xdr.DiagnosticEvent[] }, method: string, hash: string): string {
+    const events = result.diagnosticEventsXdr ?? [];
+    const messages = events.map((e) => {
+      try {
+        const data = scValToNative(e.event().body().v0().data());
+        return String(Array.isArray(data) ? data[0] : data);
+      } catch {
+        return '';
+      }
+    });
+    const tail = ` Only the network fee was charged (tx ${hash}).`;
+    if (messages.some((m) => /outside of the footprint/.test(m))) {
+      return `${method} failed on chain because the ledger changed between its simulation and its submission (a timing race), so nothing happened.${tail} Run it again.`;
+    }
+    if (messages.some((m) => /exceeded|budget|limit/i.test(m))) {
+      return `${method} failed on chain: it ran out of its resource budget.${tail} Try a smaller amount or run it again.`;
+    }
+    const raw = simulationErrorText({ error: 'HostError: transaction failed on chain', events });
+    if (raw.includes('Event log')) return `${this.describeError(raw, method)}${tail}`;
+    return `${method} failed on chain.${tail} See the explorer for details.`;
+  }
+
+  private describeError(raw: string, method: string): string {
+    if (this.context.resolveError) return this.context.resolveError(raw, method);
+    const network = this.context.network as Partial<SpieldNetworkConfig>;
+    if (network.contracts) return parseContractError(raw, method, network as SpieldNetworkConfig);
+    return genericContractError(raw, method);
+  }
+
+  private async waitForConfirmation(hash: string, method: string, account: string): Promise<TransactionResult> {
     const timeoutMs = positiveMs(this.context.confirmationTimeoutMs, DEFAULT_CONFIRMATION_TIMEOUT_MS);
     const pollIntervalMs = positiveMs(this.context.confirmationPollIntervalMs, DEFAULT_CONFIRMATION_POLL_INTERVAL_MS);
     const deadline = Date.now() + timeoutMs;
@@ -173,13 +281,15 @@ export class SorobanClient {
       try {
         const result = await this.server.getTransaction(hash);
         if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+          if (result.ledger) lastConfirmedLedger.set(account, result.ledger);
           return { hash, status: 'success', explorerUrl: explorerTx(this.context.network, hash) };
         }
         if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
-          throw new SpieldRpcError(`Transaction failed on-chain: ${hash}`, result);
+          if (result.ledger) lastConfirmedLedger.set(account, result.ledger);
+          throw new SpieldContractError(this.describeOnChainFailure(result, method, hash), result);
         }
       } catch (err) {
-        if (err instanceof SpieldRpcError) throw err;
+        if (err instanceof SpieldSdkError) throw err; // our own verdict (failed on chain), not RPC trouble
         // A transient getTransaction failure must not make an accepted transaction
         // look failed. Keep waiting and surface its diagnostic only if we exhaust
         // the confirmation window.
@@ -197,7 +307,48 @@ export class SorobanClient {
   }
 }
 
+/** A wallet that throws (user rejected, extension locked) surfaces as a SpieldSignerError. */
+export const signWith = async (
+  signer: SpieldSigner,
+  xdrText: string,
+  opts: { networkPassphrase: string; address: string },
+): Promise<{ signedTxXdr: string }> => {
+  try {
+    return await signer.signTransaction(xdrText, opts);
+  } catch (err) {
+    if (err instanceof SpieldSdkError) throw err;
+    throw new SpieldSignerError(`The wallet did not sign: ${errorText(err, 'it gave no reason')}`, err);
+  }
+};
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Ledger in which each account's last transaction (through any client) was applied. */
+const lastConfirmedLedger = new Map<string, number>();
+const NEW_LEDGER_WAIT_MS = 15_000;
+
+/** Readable text for anything a wallet or RPC throws: an Error, a string, or a plain object. */
+export const errorText = (err: unknown, fallback = 'unknown error'): string => {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'string' && err) return err;
+  if (err && typeof err === 'object') {
+    for (const key of ['message', 'error', 'reason', 'description', 'detail']) {
+      const value = (err as Record<string, unknown>)[key];
+      if (typeof value === 'string' && value) return value;
+      if (value && typeof value === 'object') {
+        const nested = errorText(value, '');
+        if (nested) return nested;
+      }
+    }
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== '{}') return json.length > 300 ? `${json.slice(0, 300)}…` : json;
+    } catch {
+      // circular: fall through
+    }
+  }
+  return fallback;
+};
 const positiveMs = (value: number | undefined, fallback: number) =>
   Number.isFinite(value) && (value ?? 0) > 0 ? Math.floor(value!) : fallback;
 
@@ -238,6 +389,65 @@ const CONTRACT_ERRORS: Record<number, string> = {
   105: 'The output fell below your minimum and the transaction was reverted.',
   106: 'The amount rounds to zero at the current exchange rate. Use a larger amount.',
   107: 'The deposit would exceed the SR deposit cap. Check the remaining headroom.',
+  108: 'The vault has recognized a venue loss. New fixed-rate deposits are closed; existing receipts redeem under the loss haircut.',
+  109: 'The Blend position is below SR\'s high-water rate, so new exposure is refused until it recovers. Exits still work.',
+};
+
+/**
+ * The simulation error plus its diagnostic events, in the text form the error parsers read.
+ *
+ * RPC returns only `HostError: Error(Contract, #13)` in `error`; which contract failed, and its own
+ * words ("trustline entry is missing for account"), are in the separate `events` array. Without
+ * them a token's #13 (no trustline) is indistinguishable from a Spield contract's #13. Events are
+ * listed newest first, like the host's own event log, so the root failure comes last.
+ */
+export function simulationErrorText(sim: { error: string; events?: unknown }): string {
+  const events = Array.isArray(sim.events) ? (sim.events as xdr.DiagnosticEvent[]) : [];
+  const lines: string[] = [];
+  for (const diagnostic of events) {
+    try {
+      const event = diagnostic.event();
+      const body = event.body().v0();
+      const [kind, error] = body.topics();
+      if (!kind || !error || kind.switch().name !== 'scvSymbol' || kind.sym().toString() !== 'error') continue;
+      if (error.switch().name !== 'scvError' || error.error().switch().name !== 'sceContract') continue;
+      const id = event.contractId();
+      // `contractId()` is already bytes; no Node `Buffer` (browsers have none, and a ReferenceError
+      // here would silently drop every event).
+      const contract = id ? StrKey.encodeContract(id as unknown as Parameters<typeof StrKey.encodeContract>[0]) : 'unknown';
+      let message = '';
+      try {
+        const data = scValToNative(body.data());
+        const first = Array.isArray(data) ? data[0] : data;
+        if (typeof first === 'string' && !HOST_BOILERPLATE.test(first)) message = first;
+      } catch {
+        // Undecodable data: the code alone still identifies the failure.
+      }
+      lines.push(`contract:${contract}, topics:[error, Error(Contract, #${error.error().contractCode()})], data:${message ? JSON.stringify(message) : '['}`);
+    } catch {
+      // A malformed event never hides the original error.
+    }
+  }
+  return lines.length ? `${sim.error}\nEvent log (newest first):\n${lines.reverse().join('\n')}` : sim.error;
+}
+
+/** Messages the host adds while unwinding a failure; they say nothing about the cause. */
+const HOST_BOILERPLATE = /^(failing with contract error|escalating error to VM trap|contract call failed|VM call trapped)/;
+
+/** Fallback for contracts without a known error enum: prefer the contract's own words. */
+export const genericContractError = (raw: string, method: string): string => {
+  const text = raw || '';
+  if (/trustline entry is missing/.test(text)) {
+    return 'The wallet is missing a required asset trustline for this transaction.';
+  }
+  // The event log is newest first, so the last error event is the root failure.
+  const events = [...text.matchAll(/topics:\[error, Error\(Contract, #(\d+)\)\], data:(?:"([^"]*)"|\[)/g)];
+  const root = events.at(-1);
+  if (root?.[2]) return `${method} failed: ${root[2]}`;
+  if (root) return `${method} failed with contract error #${root[1]}.`;
+  const code = /Error\(Contract, #(\d+)\)/.exec(text);
+  if (code) return `${method} failed with contract error #${code[1]}.`;
+  return `${method} simulation failed: ${text.slice(0, 200)}`;
 };
 
 /**
@@ -247,7 +457,7 @@ const CONTRACT_ERRORS: Record<number, string> = {
  * missing", while `#13` is not even defined in Spield's own enum. So the root-cause contract is
  * identified first, and CONTRACT_ERRORS is applied only when a Spield contract raised the error.
  */
-const parseContractError = (raw: string, method: string, network: SpieldNetworkConfig): string => {
+export const parseContractError = (raw: string, method: string, network: SpieldNetworkConfig): string => {
   const text = raw || '';
 
   // The deepest failing diagnostic event names the contract that actually reverted, and for the
@@ -266,7 +476,7 @@ const parseContractError = (raw: string, method: string, network: SpieldNetworkC
   if (/trustline entry is missing/.test(text)) {
     const asset = assetOf(rootContract) ?? assetOf(/contract:(C[A-Z2-7]{55})[^\n]*trustline entry is missing/.exec(text)?.[1]);
     if (asset === 'PT') {
-      return 'The wallet needs a PT trustline before it can hold PT. Call tokens.ensurePtTrustline().';
+      return 'The wallet needs a PT trustline before it can hold PT. Call series.ensureTrustlines().';
     }
     if (asset === 'USDC') {
       return 'The wallet needs a USDC trustline (and a USDC balance) for this transaction.';

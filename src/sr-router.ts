@@ -13,7 +13,7 @@ export const DEFAULT_ROUTER_SLIPPAGE_BPS = 100;
  * rather than after a simulation round trip — and so the error is the validation error a caller
  * expects, not whatever the network path happened to throw first.
  */
-const assertSlippageBps = (bps: number) => {
+export const assertSlippageBps = (bps: number) => {
   if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) {
     throw new SpieldValidationError('slippageBps must be an integer between 0 and 10000.');
   }
@@ -133,7 +133,7 @@ export class SrRouterClient {
           input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS,
         )
       : assertNonNegativeAmount(input.minPtOut, this.network.decimals);
-    if (minOut <= 0n) throw new Error('No PT quote is available for that size.');
+    if (minOut <= 0n) throw new SpieldValidationError('No PT quote is available for that size.');
     return this.soroban.write(this.contract, 'buy_pt_with_usdc', [
       addr(owner), i128(usdcIn), i128(minOut), u32(input.deadlineLedger ?? 0),
     ], signer);

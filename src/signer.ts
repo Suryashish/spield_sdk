@@ -1,3 +1,4 @@
+import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
 import { SpieldSignerError } from './errors';
 
 export type SpieldSigner = {
@@ -13,8 +14,11 @@ type FreighterApi = {
   signTransaction?: (
     xdr: string,
     opts: { networkPassphrase: string; address: string },
-  ) => Promise<{ signedTxXdr?: string } | string>;
+  ) => Promise<{ signedTxXdr?: string; error?: unknown } | string>;
 };
+
+const describe = (e: unknown) =>
+  typeof e === 'string' ? e : (e as { message?: string })?.message ?? JSON.stringify(e);
 
 export class FreighterSigner implements SpieldSigner {
   constructor(private readonly api?: FreighterApi) {}
@@ -42,7 +46,11 @@ export class FreighterSigner implements SpieldSigner {
     if (!signTransaction) throw new SpieldSignerError('Freighter signTransaction() is not available.');
     const result = await signTransaction(xdr, opts);
     const signedTxXdr = typeof result === 'string' ? result : result.signedTxXdr;
-    if (!signedTxXdr) throw new SpieldSignerError('Freighter did not return a signed transaction.');
+    if (!signedTxXdr) {
+      // Freighter reports a rejection as `{ error }` rather than throwing.
+      const reason = typeof result === 'object' && result.error ? `: ${describe(result.error)}` : '.';
+      throw new SpieldSignerError(`Freighter did not sign the transaction${reason}`, typeof result === 'object' ? result.error : undefined);
+    }
     return { signedTxXdr };
   }
 }
@@ -62,5 +70,34 @@ export class ManualSigner implements SpieldSigner {
     opts: { networkPassphrase: string; address: string },
   ): Promise<{ signedTxXdr: string }> {
     return this.sign(xdr, opts);
+  }
+}
+
+/**
+ * Sign with a secret key, for scripts, bots and backends. Never use this in a browser with a key
+ * that holds real funds; use a wallet signer there.
+ */
+export class KeypairSigner implements SpieldSigner {
+  private readonly keypair: Keypair;
+
+  constructor(secretOrKeypair: string | Keypair) {
+    try {
+      this.keypair = typeof secretOrKeypair === 'string' ? Keypair.fromSecret(secretOrKeypair) : secretOrKeypair;
+    } catch (cause) {
+      throw new SpieldSignerError('KeypairSigner needs a valid Stellar secret key (S...).', cause);
+    }
+  }
+
+  async getAddress(): Promise<string> {
+    return this.keypair.publicKey();
+  }
+
+  async signTransaction(
+    xdr: string,
+    opts: { networkPassphrase: string; address: string },
+  ): Promise<{ signedTxXdr: string }> {
+    const tx = TransactionBuilder.fromXDR(xdr, opts.networkPassphrase);
+    tx.sign(this.keypair);
+    return { signedTxXdr: tx.toXDR() };
   }
 }

@@ -1,5 +1,179 @@
 # Changelog
 
+## 0.5.0
+
+A curated API. Pick a series, then use the same verbs on every one. This is a breaking release for
+anyone using the 0.4 client namespaces.
+
+### Breaking changes
+
+- **A series registry replaces the single Testnet config.** The 0.4 client was hard-wired to one
+  deployment, and that deployment expired on 2026-09-29. `TESTNET_SERIES` now lists every known
+  Testnet series, `client.listSeries()` returns them (newest maturity first, no network call), and
+  `client.series(id)` returns a handle. `series()` with no id follows `defaultSeries`, else the
+  newest live Blend series. Matured series stay in the registry so holders can still redeem.
+- **The per-contract namespaces moved to `@spield/sdk/advanced`.** `client.sr`, `client.strategy`,
+  `client.yield`, `client.market`, `client.vault`, `client.router`, `client.tokens`,
+  `client.portfolio` and `client.protocol` are gone, along with the contract client classes and their
+  types at the package root. Build them yourself with `blendDeployment(network, seriesConfig)` and a
+  `SorobanClient`; see the Advanced section of USAGE.md. `tokenAmount`, `assertNonNegativeAmount`,
+  `STELLAR_NETWORK_PASSPHRASES` and `PtTrustlineStatus` moved there too.
+- **`testnet()` is network-only.** It returns RPC, Horizon, passphrase and explorer details and no
+  contract addresses. `customNetwork()` takes the same fields, without `contracts`, `assets` or
+  `decimals`. A deployment is now a `SeriesConfig`, registered with `defineSeries()`.
+- **`SpieldNetworkConfig` is advanced-only, as `BlendDeployment`.** It is the network plus one Blend
+  series' contracts, which is what the low-level Blend clients take. `SpieldNetwork` is the new
+  network type at the root.
+- **`client.portfolio` and `sr-portfolio` are removed.** `client.getPortfolio({ owner?, series? })`
+  reads every series, live and matured, and returns the non-empty positions with totals per asset
+  (USDC and USTRY are never added together). A series that fails to read is reported in `errors`
+  instead of failing the call.
+- **`tokens.ensurePtTrustline` is replaced by automatic trustlines.** Writes that deliver PT or USTRY
+  add the trustline as a first step when it is missing (one extra signature, reported through
+  `onProgress` and listed in `steps`). Call `series.ensureTrustlines()` to do it up front.
+- **`buyYtFromUsdc`, `sellYtToUsdc` and `quoteBuyYtFromUsdc` are now `series.buyYt`, `series.sellYt`
+  and `series.quoteBuyYt`**, with the same two-signature behavior on Blend. `TwoStepTransactionResult`
+  is replaced by `ActionResult`.
+
+### Added
+
+- **`@spield/sdk/wallets`: let users pick their own wallet.** `pickWallet()` shows a small picker
+  dialog; `connectWallet(id)`, `restoreWallet()` and `listWallets()` are the headless parts. Supports
+  Freighter, xBull, LOBSTR, Albedo, Rabet and Hana (ported from the Spield dApp's wallet layer). The
+  result is a signer for `new SpieldClient({ signer })`. A wallet on the wrong network is refused at
+  connect and at each signature, with a message saying which network to switch to. The wallet
+  packages (`@stellar/freighter-api`, `@lobstrco/signer-extension-api`, `@albedo-link/intent`) are
+  dependencies loaded lazily by this entry only; the root import never loads them.
+- **New series without an SDK upgrade.** The client loads Spield's signed, hosted series list
+  (`https://www.spield.live/sdk/testnet-series.json`) when it is created, and
+  `await client.loadSeries()` reports what it added. The list is verified against ed25519 keys
+  pinned in the SDK (a current key and a backup), can only add series (an id is never changed once
+  a client has it, and an older list than one already loaded is refused), and falls back to the
+  built-in list on any failure or after a 5 s timeout. A failed load is retried after 30 s. New
+  option `registry` (`false` to turn it off, or `{ url, publicKey, timeoutMs, fetch }`); off by
+  default for a custom `series` list or network. Creating a Testnet client now makes this one
+  network request. `getPortfolio()` waits for the list so new series are scanned. The checks are exported
+  from `@spield/sdk/advanced` (`verifySeriesRegistry`, `validateSeriesConfig`), and
+  `scripts/series-registry.mjs` adds a series and signs the hosted file.
+- `SpieldPartialActionError` (`code: 'partial_action'`): a multi-step action that fails after an
+  earlier step confirmed throws it, with `failedStep`, `completedSteps` and the original `cause`.
+
+- **USTRY series.** Tokenized Treasuries (Etherfuse USTRY) priced by a SEP-40 NAV feed, behind the
+  same verbs as Blend. `ustrySeries.getNav()` reports the feed's price, age and freshness. Actions
+  that mint new PT and YT pause while the feed is stale; exits (selling, redeeming, claiming) never
+  read it. A matured series is finalized by the first `redeem()` as an extra step. The low-level
+  `UstrySeriesClient` and `UstryMarketClient` are in `@spield/sdk/advanced`.
+- **One set of verbs per series:** `getInfo`, `getPosition`, `quoteBuyPt` / `buyPt`,
+  `quoteSellPt` / `sellPt`, `quoteBuyYt` / `buyYt`, `quoteSellYt` / `sellYt`, `redeem`, `claimYield`
+  and `ensureTrustlines`, plus `fixedRate.quote`, `fixedRate.deposit` and `fixedRate.redeem` on Blend
+  series.
+- **`getInfo()` reports `actions` and `warnings`.** `actions` says which verbs work right now (series
+  matured, pool empty, deposit cap reached, NAV stale, vault out of capacity, venue loss) and
+  `warnings` gives the plain-English reason, so a UI can gate its buttons without guessing.
+- **`getPortfolio()` across series.**
+- **`KeypairSigner`** for scripts, bots and backends, beside `FreighterSigner` and `ManualSigner`.
+- **`defineSeries()` and `customNetwork()`** to serve your own deployment or another RPC.
+  `scripts/create-e2e-manifest.mjs <deploy.state> <out.json> <id> <name>` writes a ready-made series
+  config from a deploy state file.
+- **`ActionResult`.** Every write resolves to `{ hash, explorerUrl, status: 'success', steps }`,
+  where `steps` lists each confirmed transaction of a multi-step action and `hash` is the last one.
+- **`onProgress(step, index, total)`** on every write, called before each signature of a multi-step
+  action. If a later step fails, the error names the hashes of the steps that already confirmed.
+- **Read retry.** A read that fails in transit is retried twice (250 ms, then 750 ms). A contract
+  error is a real answer and is never retried.
+- **Contract errors 108 and 109** are translated: 108 is a recognized venue loss in the fixed-rate
+  vault (new deposits closed, receipts redeem under a haircut), 109 is the Blend position being below
+  SR's high-water rate (new exposure refused, exits still work). Errors from contracts without a
+  known enum fall back to the contract's own message.
+- Advanced: `StandardizedReturnClient.getRateSnapshot()` and `depositChecked()`,
+  `YieldEngineClient.getPyIndexCurrent()`, `SrVaultClient.getLossFactor()`, `SrState.totalPrincipal`,
+  `SrVaultStats.totalResidue`, `SrVaultReceipt.paid`, and the `MINIMUM_LIQUIDITY` constant.
+
+### Fixed
+
+- **Wallet errors showed as "[object Object]".** Wallets reject in different shapes (Rabet
+  `{ error }`, Albedo `{ error: { message } }`, xBull `{ error: { code, message } }`); every wallet
+  error, and `signWith`, now reads the actual reason.
+- **Rabet** reports errors as `{ error: 'user-rejected' | 'invalid-xdr' | ... }`; these now read as
+  plain sentences, and Rabet builds that report their network are checked like Freighter.
+- **xBull was sent the network name instead of its passphrase.** It now uses xBull's current API
+  (`getAddress`, `signTransaction`, `getNetwork`), with the legacy calls as a fallback.
+- **A trade right after another could fail on chain** ("outside of the footprint"): simulated in
+  the same ledger as the account's previous transaction, the YT contract's per-holder write was
+  declared read-only. Writes now wait for the next ledger after the account's own last transaction
+  (at most about 5 s).
+- **On-chain failures said only "Transaction failed on-chain: \<hash\>".** They now explain the cause
+  from the transaction's diagnostic events, as a `SpieldContractError`.
+- **Contract-failure decoding did nothing in browsers** (it used Node's `Buffer`), and the generic
+  parser named the host's "escalating error to VM trap" boilerplate instead of the root cause.
+- **More checks before the first signature.** Blend `buyPt` checks the quote, `minPtOut` and the
+  series' state, and `buyYt` the series' state, before the trustline or wrap step; USTRY sells check
+  the quote even with an explicit `minAmountOut`; a USTRY claim that finds nothing after syncing
+  ends cleanly instead of reverting; a USTRY balance read that fails is no longer shown as zero.
+- **The wallet picker** can be closed while a wallet popup is open, opens once even if called twice,
+  keeps focus inside the dialog, and gives extensions that inject late half a second to appear.
+
+- **Token errors arrived as a bare "contract error #13".** RPC puts only `HostError: Error(Contract,
+  #13)` in a simulation's `error`; the contract that failed and its own words are in the separate
+  `events` array, which the SDK ignored. The events are now read, so a token failure says what it is
+  (for example "The wallet needs a USDC trustline (and a USDC balance) for this transaction") instead
+  of a code that collides with Spield's own error numbers.
+- **A Blend buy with no USDC added the PT trustline first, then failed.** `buyPt`, `buyYt` and
+  `fixedRate.deposit` now check the wallet's balance of the series' USDC before any signature and say
+  which issuer's USDC the series takes (USDC from another issuer, such as Circle's Testnet USDC, does
+  not count). USTRY series already did this.
+
+- Error classes are shared by `@spield/sdk` and `@spield/sdk/advanced` (one bundled chunk, and
+  `/advanced` re-exports them), so `instanceof` works on errors from either entry point.
+- A Blend `buyYt` leaves its unused slippage pad in the wallet as SR. `getPosition` now counts loose
+  SR in `estimatedValue`, `redeemable` and `isEmpty`, and `redeem()` with no amount unwraps it to
+  USDC as an extra `unwrap` step.
+- A transaction the RPC answers with `TRY_AGAIN_LATER` fails at once with a `SpieldRpcError` (it was
+  polled for two minutes and then reported as "may still settle"). The time bound is 5 minutes, so a
+  slow wallet approval no longer expires the transaction.
+- Trustline checks no longer read a Horizon outage as "every trustline is missing", and an unfunded
+  wallet gets a `SpieldRpcError` that says so instead of a raw Horizon "Not Found".
+- `FreighterSigner` reports Freighter's own rejection reason (`{ error }`) instead of a generic message.
+- USTRY: "the pool cannot fill this size" and "YT entry is closed" are `SpieldValidationError`, as on
+  Blend, since nothing was sent. Unsplit receipts withdraw after maturity even before the series can be
+  finalized.
+- `package.json` declares `engines.node >= 22`, which `@stellar/stellar-sdk` 16 already required.
+
+- Errors are classified by what went wrong. A dropped or rate-limited read is a `SpieldRpcError`
+  (it was reported as an "SDK/protocol version mismatch" `SpieldContractError`); only an XDR parse
+  failure keeps that message. An unfunded account, an unreachable RPC during simulation or
+  submission, and a wallet that refuses to sign now raise `SpieldRpcError` / `SpieldSignerError`
+  instead of raw errors. Contract reverts in reads are translated like writes.
+- Series handles report `status` and `daysToMaturity` live; the Blend handle froze them at creation.
+- `getPosition` scans every vault receipt (it stopped at id 64), and `client.series()` with no id
+  falls back to the newest live series of any source once every Blend series has matured.
+
+- **Vault receipt `remaining` under the October contract.** The newer vault pays each redemption leg
+  to the owner immediately, so `payout - collected` no longer meant "still owed" and a partly
+  redeemed receipt still showed its full payout as owed. `remaining` is now read from `redeem_remaining`, `paid` is derived
+  from it, and `collected` covers only the legacy all-or-nothing path. Older contracts fall back to
+  the receipt fields.
+- **`getReceipt` no longer swallows RPC errors.** It returned `null` for any failure, so a network
+  error looked like a missing receipt and `getOwnerReceipts` silently dropped receipts. It now
+  returns `null` only when the contract says the receipt does not exist (#60) and throws everything
+  else. `getOwnerReceipts` reads in batches of 16 instead of one at a time.
+- **Negative deposit headroom is clamped to zero.** An older SR binary measures the cap against
+  mark-to-market assets, so once yield pushed assets past the cap the headroom came back negative and
+  the SDK reported a negative number. It now reports 0, and `depositCapReached` is true.
+- **The default Testnet series had expired on 2026-09-29.** The 0.4.x defaults pointed at a matured
+  series, so default quotes and trades were closed. The registry now carries the live series, and
+  expired ones are marked `matured`.
+- `SrMarketClient.getStats()` no longer fails on the oldest deployments that lack the treasury fee
+  views.
+- `SrRouterClient.buyPt` throws a `SpieldValidationError`, not a plain `Error`, when no PT quote is
+  available for the size.
+
+### Docs
+
+- README, USAGE.md and the six examples are rewritten for the series API, and the browser test
+  console has a series picker. The examples are read-only and typecheck with the root project.
+- `examples/protocol-health` is now `examples/series-overview`.
+
 ## 0.4.0
 
 Breaking. The SDK now targets only the SR-based (v2) contracts on Testnet.

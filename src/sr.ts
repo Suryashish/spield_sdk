@@ -7,6 +7,18 @@ import { signerAddress } from './internal';
 
 export const SCALAR_12 = 10n ** 12n;
 
+/** SR's own tolerance when it compares the realizable rate with its high-water mark (`ensure_no_realizable_loss`). */
+export const SR_LOSS_DUST = 1_000n;
+
+/** The stored high-water exchange rate and what the venue would actually redeem per share. */
+export type SrRateSnapshot = {
+  highWater: bigint;
+  /** `0n` when nothing is issued or the venue reports no value. */
+  realizable: bigint;
+  /** True when `deposit_checked` would refuse: the venue is below its high-water mark beyond SR's dust band. */
+  lossRecognized: boolean;
+};
+
 /** Convert a 12-decimal fixed-point contract scalar (price, rate, APY) to a JS number. */
 export const fromScalar12 = (v: bigint): number => Number(v) / Number(SCALAR_12);
 
@@ -18,6 +30,11 @@ export type SrState = {
   maxRedeemable: TokenAmount | null;
   depositCap: TokenAmount | null;
   depositHeadroom: TokenAmount | null;
+  /**
+   * Cost basis the deposit cap is measured against (`total_principal`). `null` on a deployment that
+   * predates the view, where the cap is measured against `totalAssets` instead.
+   */
+  totalPrincipal: TokenAmount | null;
   /** True when the configured TVL cap, rather than a pause, blocks every new deposit. */
   depositCapReached: boolean;
   paused: boolean;
@@ -72,6 +89,22 @@ export class StandardizedReturnClient {
     }
   }
 
+  /**
+   * The stored high-water rate beside the venue's realizable rate, in one call. Returns `null` on a
+   * deployment predating `rate_snapshot`; fall back to {@link getRealizableRate} then.
+   */
+  async getRateSnapshot(): Promise<SrRateSnapshot | null> {
+    try {
+      const tuple = await this.soroban.read<unknown[]>(this.contract, 'rate_snapshot');
+      const [highWater, realizable] = tuple ?? [];
+      const hw = toBig(highWater);
+      const real = toBig(realizable);
+      return { highWater: hw, realizable: real, lossRecognized: real > 0n && real + SR_LOSS_DUST < hw };
+    } catch {
+      return null;
+    }
+  }
+
   srToUnderlying(shares: bigint, rate: bigint): bigint {
     return rate > 0n ? (shares * rate) / SCALAR_12 : 0n;
   }
@@ -103,7 +136,7 @@ export class StandardizedReturnClient {
   }
 
   async getState(): Promise<SrState> {
-    const [rateRaw, supplyRaw, assetsRaw, maxRaw, capRaw, headroomRaw, paused] = await Promise.all([
+    const [rateRaw, supplyRaw, assetsRaw, maxRaw, capRaw, headroomRaw, paused, principalRaw] = await Promise.all([
       this.soroban.read(this.contract, 'exchange_rate'),
       this.soroban.read(this.contract, 'total_supply'),
       this.soroban.read(this.contract, 'total_assets'),
@@ -111,11 +144,15 @@ export class StandardizedReturnClient {
       this.soroban.read(this.contract, 'deposit_cap'),
       this.soroban.read(this.contract, 'deposit_headroom'),
       this.soroban.read<boolean>(this.contract, 'is_paused'),
+      // Newer deployments only. A missing view must not fail the whole read.
+      this.soroban.read(this.contract, 'total_principal').catch(() => null),
     ]);
     const rate = toBig(rateRaw);
     const max = toBig(maxRaw);
     const cap = toBig(capRaw);
-    const headroom = toBig(headroomRaw);
+    // An older binary measures the cap against mark-to-market assets, so headroom can come back
+    // negative once yield pushes assets past the cap. Nothing can be deposited then: report 0.
+    const headroom = toBig(headroomRaw) > 0n ? toBig(headroomRaw) : 0n;
     return {
       exchangeRate: rate,
       exchangeRateNumber: Number(rate) / Number(SCALAR_12),
@@ -124,6 +161,9 @@ export class StandardizedReturnClient {
       maxRedeemable: max === (1n << 127n) - 1n ? null : tokenAmount(max, 'SR', this.network.decimals),
       depositCap: cap === 0n ? null : tokenAmount(cap, 'USDC', this.network.decimals),
       depositHeadroom: cap === 0n ? null : tokenAmount(headroom, 'USDC', this.network.decimals),
+      totalPrincipal: principalRaw === null || principalRaw === undefined
+        ? null
+        : tokenAmount(toBig(principalRaw), 'USDC', this.network.decimals),
       depositCapReached: cap > 0n && headroom === 0n,
       paused,
     };
@@ -138,6 +178,27 @@ export class StandardizedReturnClient {
     const signer = input.signer ?? this.signer;
     const from = await signerAddress(signer);
     return this.soroban.write(this.contract, 'deposit', [
+      addr(from),
+      addr(input.receiver ?? from),
+      i128(assertPositiveAmount(input.amount, this.network.decimals)),
+      i128(assertNonNegativeAmount(input.minSharesOut ?? 0n, this.network.decimals)),
+    ], signer);
+  }
+
+  /**
+   * Like {@link deposit}, but refuses (`VenueLossRecognized`, #109) while the Blend position is below
+   * SR's high-water rate. The fixed-rate vault uses this entry point; ordinary deposits do not.
+   * Deployments predating it do not have the method.
+   */
+  async depositChecked(input: {
+    amount: string | number | bigint;
+    receiver?: string;
+    minSharesOut?: string | number | bigint;
+    signer?: SpieldSigner;
+  }): Promise<TransactionResult> {
+    const signer = input.signer ?? this.signer;
+    const from = await signerAddress(signer);
+    return this.soroban.write(this.contract, 'deposit_checked', [
       addr(from),
       addr(input.receiver ?? from),
       i128(assertPositiveAmount(input.amount, this.network.decimals)),

@@ -14,7 +14,9 @@
     "resolveJsonModule": true,
     "baseUrl": ".",
     "paths": {
-      "@spield/sdk": ["src/index.ts"]
+      "@spield/sdk": ["src/index.ts"],
+      "@spield/sdk/advanced": ["src/advanced.ts"],
+      "@spield/sdk/wallets": ["src/wallets/index.ts"]
     },
     "types": ["node", "vitest/globals"]
   },

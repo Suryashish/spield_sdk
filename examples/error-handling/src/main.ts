@@ -1,37 +1,53 @@
+/**
+ * How the SDK reports problems, and how to catch them by class. Nothing here sends a transaction:
+ * every case is rejected locally, before a network write.
+ */
 import {
+  KeypairSigner,
   SpieldClient,
+  SpieldConfigurationError,
   SpieldContractError,
   SpieldRpcError,
+  SpieldSdkError,
   SpieldSignerError,
   SpieldValidationError,
-  testnet,
+  toBaseUnits,
 } from '@spield/sdk';
 
-const client = new SpieldClient({ network: testnet() });
+/** Order matters only for the subclasses; SpieldSdkError is the base of all of them. */
+const classify = (error: unknown): string => {
+  if (error instanceof SpieldValidationError) return 'validation (fix the input)';
+  if (error instanceof SpieldSignerError) return 'signer (no signer, or the wallet refused)';
+  if (error instanceof SpieldConfigurationError) return 'configuration (unknown series id, bad client options)';
+  if (error instanceof SpieldContractError) return 'contract (the call would revert; the message says why)';
+  if (error instanceof SpieldRpcError) return 'rpc (submission or confirmation failed)';
+  // A multi-step action that fails after an earlier step confirmed lands here: the message lists the
+  // hashes that already went through, `code` keeps the original class's code and `cause` the original error.
+  if (error instanceof SpieldSdkError) return `sdk error with code "${error.code}"`;
+  return 'not an SDK error';
+};
 
-try {
-  await client.vault.quoteFixedRate({ amount: '0' });
-} catch (error) {
-  console.log('zero amount is validation error:', error instanceof SpieldValidationError);
-}
+const attempt = async (label: string, run: () => unknown) => {
+  try {
+    await run();
+    console.log(`${label}\n  no error`);
+  } catch (error) {
+    const e = error as Error & { code?: string };
+    console.log(`${label}\n  ${classify(error)}${e.code ? `, code ${e.code}` : ''}\n  "${e.message}"`);
+  }
+};
 
-try {
-  await client.sr.deposit({ amount: '1' });
-} catch (error) {
-  console.log('write without wallet is signer error:', error instanceof SpieldSignerError);
-}
+const spield = new SpieldClient(); // no signer: reads only
+const live = spield.series('testnet-blend-3');
 
-try {
-  await client.yield.mintPy({ srIn: '-1' });
-} catch (error) {
-  console.log('negative amount is validation error:', error instanceof SpieldValidationError);
-}
-
-try {
-  const state = await client.protocol.getHealth();
-  console.log('testnet healthy:', state.yieldEngine.solvent);
-} catch (error) {
-  if (error instanceof SpieldContractError) console.error('contract simulation failed', error.message);
-  else if (error instanceof SpieldRpcError) console.error('RPC failed', error.message);
-  else throw error;
-}
+await attempt('1. malformed amount string', () => toBaseUnits('ten'));
+await attempt('2. too many decimals (Spield tokens have 7)', () => toBaseUnits('1.12345678'));
+await attempt('3. zero amount', () => live.quoteBuyPt({ amount: '0' }));
+await attempt('4. slippage out of range', () => live.buyPt({ amount: '1', slippageBps: 20_000 }));
+await attempt('5. write without a signer', () => live.buyPt({ amount: '1' }));
+await attempt('6. position without an owner or signer', () => live.getPosition());
+await attempt('7. trading on a matured series', () => spield.series('testnet-blend-1').quoteBuyPt({ amount: '1' }));
+await attempt('8. unknown series id', () => spield.series('testnet-blend-99'));
+await attempt('9. bad defaultSeries', () => new SpieldClient({ defaultSeries: 'nope' }));
+await attempt('10. invalid secret key', () => new KeypairSigner('not a secret key'));
+await attempt('11. wrong series type', () => spield.blendSeries('testnet-ustry-2'));

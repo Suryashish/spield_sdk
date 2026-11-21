@@ -1,29 +1,56 @@
+/**
+ * @spield/sdk: fixed-rate and yield trading on Spield, Stellar Testnet.
+ *
+ * Start with `new SpieldClient()`, pick a series with `listSeries()` / `series(id)`, then use the
+ * series' verbs. Per-contract clients live in `@spield/sdk/advanced`.
+ */
 export { SpieldClient } from './client';
-export type { TwoStepTransactionResult } from './client';
-export { customNetwork, testnet, STELLAR_NETWORK_PASSPHRASES } from './config';
-export type { SpieldNetworkConfig, SpieldNetworkKey } from './config';
-export { FreighterSigner, ManualSigner } from './signer';
-export type { SpieldSigner } from './signer';
-export { assertNonNegativeAmount, fromBaseUnits, tokenAmount, toBaseUnits } from './amount';
-export * from './errors';
-export type * from './types';
-export type { PtTrustlineStatus } from './horizon';
+export type { ListSeriesFilter, Portfolio, SpieldClientOptions } from './client';
+export type { SeriesRegistryOptions, SeriesRegistryStatus } from './registry';
 
-export { StandardizedReturnClient, SCALAR_12, fromScalar12 } from './sr';
-export type * from './sr';
-export { BlendStrategyClient } from './blend-strategy';
-export type * from './blend-strategy';
-export { YieldEngineClient } from './yield-engine';
-export type * from './yield-engine';
-export { SrMarketClient, YT_MAX_IN_PAD_BPS } from './sr-market';
-export type * from './sr-market';
-export { SrVaultClient } from './sr-vault';
-export type * from './sr-vault';
-export { SrRouterClient, DEFAULT_ROUTER_SLIPPAGE_BPS } from './sr-router';
-export type * from './sr-router';
-export { SrTokensClient } from './sr-tokens';
-export type * from './sr-tokens';
-export { SrPortfolioClient } from './sr-portfolio';
-export type * from './sr-portfolio';
-export { SrProtocolClient } from './sr-protocol';
-export type * from './sr-protocol';
+export { TESTNET_SERIES, customNetwork, defineSeries, testnet } from './config';
+export type {
+  BlendSeriesConfig,
+  SeriesConfig,
+  SeriesSource,
+  SpieldNetwork,
+  UstrySeriesConfig,
+} from './config';
+
+export type {
+  ActionResult,
+  AmountInput,
+  BlendSeries,
+  FixedRateReceipt,
+  ProgressCallback,
+  PtBuyQuote,
+  SeriesActions,
+  SeriesAsset,
+  SeriesInfo,
+  SeriesPosition,
+  SeriesStatus,
+  SeriesSummary,
+  SpieldSeries,
+  SpieldSeriesBase,
+  TradeOptions,
+  TradeQuote,
+  UstryNav,
+  UstrySeries,
+  WriteOptions,
+} from './series/types';
+
+export { FreighterSigner, KeypairSigner, ManualSigner } from './signer';
+export type { SpieldSigner } from './signer';
+
+export { fromBaseUnits, toBaseUnits } from './amount';
+export type { TokenAmount, TransactionResult } from './types';
+
+export {
+  SpieldConfigurationError,
+  SpieldContractError,
+  SpieldPartialActionError,
+  SpieldRpcError,
+  SpieldSdkError,
+  SpieldSignerError,
+  SpieldValidationError,
+} from './errors';

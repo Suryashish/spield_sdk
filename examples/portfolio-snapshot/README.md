@@ -1,23 +1,23 @@
-# Portfolio Snapshot Example
+# Portfolio Snapshot
 
-Reads the complete state of a Stellar wallet using `@spield/sdk`:
+Reads one wallet's holdings across every series with `getPortfolio()`: PT, YT, what `redeem()` would
+pay now, claimable yield, LP position, fixed-rate receipts and an estimated value per position.
+Matured series are included, so nothing redeemable is missed. Totals are per asset (USDC and USTRY
+are never added together), and a series that fails to read is reported in `errors` without hiding
+the rest.
 
-- USDC, SR, PT, and contract-token YT balances
-- SR's current USDC value
-- Current and lifetime YT interest
-- The single PT trustline status (YT has no trustline)
-- PT/SR LP position and open v2 fixed-rate receipts
-
-**No signer required** – fully read-only.
+Read-only. No signer, no transactions.
 
 ## Run
 
 ```bash
 pnpm install
+WALLET_ADDRESS=GABC... pnpm start        # a Testnet wallet to inspect
+pnpm start                               # without it, a Testnet account used during development
+```
 
-# Optional: set a testnet wallet address to inspect
-WALLET_ADDRESS=GABC... pnpm --filter spield-portfolio-snapshot-example start
+From the SDK root, without installing the example:
 
-# Without WALLET_ADDRESS, uses the deployed testnet admin/LP account
-pnpm --filter spield-portfolio-snapshot-example start
+```bash
+npx tsx examples/portfolio-snapshot/src/main.ts
 ```

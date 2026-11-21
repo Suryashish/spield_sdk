@@ -1,6 +1,5 @@
 import { scValToNative } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
-import { testnet } from '../../src/config';
 import { BlendStrategyClient } from '../../src/blend-strategy';
 import { SpieldConfigurationError, SpieldValidationError } from '../../src/errors';
 import { SrMarketClient, YT_MAX_IN_PAD_BPS } from '../../src/sr-market';
@@ -8,8 +7,9 @@ import { StandardizedReturnClient } from '../../src/sr';
 import { SrVaultClient } from '../../src/sr-vault';
 import { YieldEngineClient } from '../../src/yield-engine';
 import { FakeSoroban, testSigner } from '../helpers/fake-soroban';
+import { blend3Deployment } from '../helpers/series';
 
-const network = testnet();
+const network = blend3Deployment();
 const owner = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4UBSPIEWCEIC2HFSBVVI';
 const expiry = 2_000_000_000n;
 const responses: Record<string, unknown> = {

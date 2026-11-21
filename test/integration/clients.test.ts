@@ -1,15 +1,14 @@
 import { scValToNative, type xdr } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
-import { testnet } from '../../src/config';
 import { SrMarketClient } from '../../src/sr-market';
-import { SrPortfolioClient } from '../../src/sr-portfolio';
 import { SrTokensClient } from '../../src/sr-tokens';
 import { SrVaultClient } from '../../src/sr-vault';
 import { StandardizedReturnClient } from '../../src/sr';
 import { YieldEngineClient } from '../../src/yield-engine';
 import { FakeSoroban, testSigner } from '../helpers/fake-soroban';
+import { blend3Deployment } from '../helpers/series';
 
-const network = testnet();
+const network = blend3Deployment();
 const owner = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4UBSPIEWCEIC2HFSBVVI';
 const responses: Record<string, unknown> = {
   exchange_rate: 1_055_000_000_000n,
@@ -102,22 +101,31 @@ describe('v2 flow integration', () => {
     expect(argOf(call.args, 1)).toBe(receiver);
   });
 
-  it('aggregates a portfolio across the v2 namespaces', async () => {
+  it('reads balances through the token client and treats a missing PT trustline as a zero balance', async () => {
     const rpc = fake();
-    const sr = new StandardizedReturnClient(network, rpc as never, testSigner());
-    const engine = new YieldEngineClient(network, rpc as never, testSigner());
-    const market = new SrMarketClient(network, rpc as never, testSigner());
-    const vault = new SrVaultClient(network, rpc as never, testSigner());
     const tokens = new SrTokensClient(
       network,
       rpc as never,
       { getPtTrustline: async () => ({ pt: true, ready: true }) } as never,
     );
-    const portfolio = new SrPortfolioClient(tokens, sr, engine, market, vault, 7);
+    const balances = await tokens.getBalances({ owner });
+    expect(balances.usdc.raw).toBe(10_000_000n);
+    expect(balances.sr.raw).toBe(10_000_000n);
 
-    const result = await portfolio.getPortfolio({ owner, maxReceiptScan: 1 });
-    expect(result.balances.usdc.raw).toBe(10_000_000n);
-    expect(result.balances.sr.raw).toBe(10_000_000n);
-    expect(result.lpPosition?.shares.raw).toBe(1n);
+    const failing = new FakeSoroban((method) => {
+      if (method === 'balance') throw new Error('trustline entry is missing');
+      return undefined;
+    });
+    const noTrustline = new SrTokensClient(network, failing as never, { getPtTrustline: async () => ({ pt: false, ready: false }) } as never);
+    expect((await noTrustline.getBalance({ token: 'PT', owner })).raw).toBe(0n);
+  });
+
+  it('reads an LP position and the vault scan against the same fake', async () => {
+    const rpc = fake();
+    const market = new SrMarketClient(network, rpc as never, testSigner());
+    const vault = new SrVaultClient(network, rpc as never, testSigner());
+    expect((await market.getLpPosition({ owner })).shares.raw).toBe(1n);
+    // get_receipt answers null: every id looks missing, so the scan stops after five misses.
+    expect(await vault.getOwnerReceipts({ owner, maxScan: 64 })).toEqual([]);
   });
 });

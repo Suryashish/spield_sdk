@@ -1,7 +1,7 @@
 {
   "name": "@spield/sdk",
-  "version": "0.4.3",
-  "description": "TypeScript SDK for Spield Protocol fixed-rate yield on Stellar Testnet.",
+  "version": "0.5.0",
+  "description": "TypeScript SDK for Spield fixed-rate yield on Stellar Testnet: Blend USDC and USTRY series.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Suryashish/spield_sdk.git"
@@ -20,10 +20,36 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
-    }
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./advanced": {
+      "import": {
+        "types": "./dist/advanced.d.ts",
+        "default": "./dist/advanced.js"
+      },
+      "require": {
+        "types": "./dist/advanced.d.cts",
+        "default": "./dist/advanced.cjs"
+      }
+    },
+    "./wallets": {
+      "import": {
+        "types": "./dist/wallets.d.ts",
+        "default": "./dist/wallets.js"
+      },
+      "require": {
+        "types": "./dist/wallets.d.cts",
+        "default": "./dist/wallets.cjs"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
@@ -34,7 +60,7 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "build": "tsup",
     "test": "pnpm run test:unit && pnpm run test:integration",
     "test:unit": "vitest run test/unit test/amount.test.ts test/config.test.ts test/mock-client.test.ts test/validation.test.ts",
     "test:integration": "vitest run test/integration",
@@ -55,6 +81,9 @@
     "yield"
   ],
   "dependencies": {
+    "@albedo-link/intent": "^0.13.0",
+    "@lobstrco/signer-extension-api": "^3.0.0",
+    "@stellar/freighter-api": "^6.0.1",
     "@stellar/stellar-sdk": "^16.4.1"
   },
   "devDependencies": {
@@ -62,5 +91,18 @@
     "tsup": "^8.3.5",
     "typescript": "^5.7.3",
     "vitest": "^2.1.8"
+  },
+  "typesVersions": {
+    "*": {
+      "advanced": [
+        "./dist/advanced.d.ts"
+      ],
+      "wallets": [
+        "./dist/wallets.d.ts"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

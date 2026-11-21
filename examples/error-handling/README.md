@@ -1,24 +1,31 @@
-# Error Handling Example
+# Error Handling
 
-Shows how to correctly handle every error type exported by `@spield/sdk`.
+Every error the SDK throws extends `SpieldSdkError` and carries a `code` and the original `cause`.
+This example triggers eleven of them without sending a transaction and shows how to catch each by
+class.
 
-Demonstrates validation, signer, missing-v2-configuration, contract, and RPC errors using the
-current `client.current` API.
-
-## Error classes
-
-| Class | Code | Trigger |
+| Class | Code | When |
 |---|---|---|
-| `SpieldValidationError` | `validation_error` | Invalid amount, bad receiptId, missing required write arg |
-| `SpieldSignerError` | `signer_error` | Freighter unavailable, missing signer, no address returned |
-| `SpieldContractError` | `contract_error` | Soroban simulation rejected (insufficient balance, not matured, etc.) |
-| `SpieldRpcError` | `rpc_error` | Transaction submission or confirmation failed |
-| `SpieldConfigurationError` | `configuration_error` | Current contracts are not configured on the selected network |
-| `SpieldSdkError` | varies | Base class — catch this as a last resort |
+| `SpieldValidationError` | `validation_error` | Bad input, a matured series, a quote the pool cannot fill. Caught before any write |
+| `SpieldSignerError` | `signer_error` | No signer, an invalid secret key, or the wallet refused |
+| `SpieldContractError` | `contract_error` | The contract would revert (simulation failed). The message is translated to plain English |
+| `SpieldRpcError` | `rpc_error` | Submission or confirmation failed |
+| `SpieldConfigurationError` | `configuration_error` | Unknown series id, bad client options |
+| `SpieldSdkError` | varies | The base class. A multi-step action that fails after an earlier step confirmed throws a plain `SpieldSdkError` whose message lists the confirmed hashes |
+
+Check `instanceof` on the subclasses first, then fall back to the base class.
+
+Read-only: nothing here reaches a signer or sends a transaction.
 
 ## Run
 
 ```bash
 pnpm install
-pnpm --filter spield-error-handling-example start
+pnpm start
+```
+
+From the SDK root, without installing the example:
+
+```bash
+npx tsx examples/error-handling/src/main.ts
 ```

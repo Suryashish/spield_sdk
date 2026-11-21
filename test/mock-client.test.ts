@@ -3,11 +3,14 @@ import { SpieldClient } from '../src/client';
 import { testnet } from '../src/config';
 
 describe('SpieldClient', () => {
-  it('constructs all public namespaces', () => {
-    const client = new SpieldClient({ network: testnet() });
-    for (const ns of ['sr', 'strategy', 'yield', 'market', 'vault', 'router', 'tokens', 'portfolio', 'protocol'] as const) {
-      expect(client[ns], ns).toBeTruthy();
-    }
+  it('lists every registry series and serves a Blend handle without a network call', () => {
+    const client = new SpieldClient({ network: testnet(), registry: false });
     expect(client.network.key).toBe('testnet');
+    const ids = client.listSeries().map((s) => s.id);
+    expect(ids).toContain('testnet-blend-3');
+    const s = client.blendSeries('testnet-blend-3');
+    expect(s.source).toBe('blend');
+    expect(typeof s.fixedRate.deposit).toBe('function');
+    expect(client.series('testnet-blend-3')).toBe(s);
   });
 });

@@ -37,6 +37,23 @@ export class SpieldContractError extends SpieldSdkError {
   }
 }
 
+/**
+ * A multi-step action stopped part way. `completedSteps` already confirmed on chain (for example
+ * the wrap of a two-step YT buy), so do not blindly retry the whole action: read the position first.
+ * `cause` is the error of the step that failed.
+ */
+export class SpieldPartialActionError extends SpieldSdkError {
+  constructor(
+    message: string,
+    readonly failedStep: string,
+    readonly completedSteps: { hash: string; explorerUrl: string }[],
+    cause?: unknown,
+  ) {
+    super(message, 'partial_action', cause);
+    this.name = 'SpieldPartialActionError';
+  }
+}
+
 export class SpieldConfigurationError extends SpieldSdkError {
   constructor(message: string, cause?: unknown) {
     super(message, 'configuration_error', cause);

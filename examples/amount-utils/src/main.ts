@@ -2,19 +2,21 @@
  * Example: Amount Utilities
  *
  * Exhaustively demonstrates the SDK's amount helpers:
- *   - toBaseUnits()   – human string → base-unit bigint
- *   - fromBaseUnits() – base-unit bigint → human string
- *   - tokenAmount()   – construct a full TokenAmount object
+ *   - toBaseUnits()   human string to base-unit bigint
+ *   - fromBaseUnits() base-unit bigint to human string
+ *   - tokenAmount()   construct a full TokenAmount object
  *
  * Also shows how these utilities underpin the SDK's I/O contracts,
  * and validates that a round-trip is lossless for 7-decimal amounts.
  *
- * No network call is made – runs fully offline.
- * Run: pnpm --filter spield-amount-utils-example start
+ * No network call is made. Runs fully offline.
+ * Run: pnpm start   (or: npx tsx examples/amount-utils/src/main.ts from the SDK root)
  */
 
-import { toBaseUnits, fromBaseUnits, tokenAmount } from '@spield/sdk';
-import { SpieldValidationError } from '@spield/sdk';
+import { toBaseUnits, fromBaseUnits, SpieldValidationError } from '@spield/sdk';
+// tokenAmount() builds the { raw, formatted, decimals, symbol } objects the SDK returns. It is an
+// advanced helper, so it lives in the /advanced entry point.
+import { tokenAmount } from '@spield/sdk/advanced';
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 

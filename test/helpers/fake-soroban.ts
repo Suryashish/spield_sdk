@@ -8,7 +8,7 @@ export class FakeSoroban {
   readonly writes: RecordedCall[] = [];
 
   constructor(
-    private readonly readResult: (method: string) => unknown,
+    private readonly readResult: (method: string, contract: string, args: unknown[]) => unknown,
     private readonly result: TransactionResult = {
       hash: 'a'.repeat(64),
       status: 'success',
@@ -18,7 +18,7 @@ export class FakeSoroban {
 
   async read<T>(contract: string, method: string, args: unknown[] = []): Promise<T> {
     this.reads.push({ contract, method, args });
-    return this.readResult(method) as T;
+    return this.readResult(method, contract, args) as T;
   }
 
   async write(contract: string, method: string, args: unknown[] = [], _signer?: SpieldSigner): Promise<TransactionResult> {

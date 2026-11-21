@@ -1,9 +1,9 @@
 # @spield/sdk
 
-TypeScript SDK for the **Spield Protocol** on Stellar: wrap USDC into yield-bearing shares, split
-them into principal and yield tokens, trade them, and buy a fixed rate — from one typed client.
+TypeScript SDK for **Spield** on Stellar: lock a fixed rate, trade yield, and redeem at maturity,
+on Blend USDC series and tokenized-Treasury (USTRY) series, through one small API.
 
-`v0.4.2` · Stellar **Testnet** · Node ≥ 18 and modern browsers · ESM + CJS + type declarations
+`v0.5.0` · Stellar **Testnet** · Node 22+ and modern browsers · ESM + CJS + type declarations
 
 ## Install
 
@@ -11,71 +11,138 @@ them into principal and yield tokens, trade them, and buy a fixed rate — from 
 npm install @spield/sdk     # or: pnpm add @spield/sdk / yarn add @spield/sdk
 ```
 
-`@stellar/stellar-sdk` v16 ships as a dependency — you do not install it separately.
+`@stellar/stellar-sdk` ships as a dependency, as do the small official packages for Freighter,
+LOBSTR and Albedo (loaded only by `@spield/sdk/wallets`, and only when that wallet is used). You do
+not install them separately.
 
 ## Quick start
 
 ```ts
-import { FreighterSigner, SpieldClient, testnet } from '@spield/sdk';
+import { SpieldClient } from '@spield/sdk';
+import { pickWallet } from '@spield/sdk/wallets';
 
-// Reads need no wallet. Omit `signer` for a read-only client.
-const client = new SpieldClient({
-  network: testnet(),              // the default; the SDK ships Testnet only
-  signer: new FreighterSigner(),
-});
+const wallet = await pickWallet();   // the user picks Freighter, xBull, LOBSTR, Albedo, Rabet or Hana
+const spield = new SpieldClient({ signer: wallet ?? undefined }); // Testnet; reads need no signer
 
-// Read
-const health = await client.protocol.getHealth();
-const srQuote = await client.sr.previewDeposit({ amount: '100' });   // USDC -> SR
-const ptQuote = await client.router.quoteBuyPt({ usdcIn: '100' });   // USDC -> PT
+// 1. Pick a series
+await spield.loadSeries();       // adds series launched after this SDK version (optional, never throws)
+spield.listSeries({ status: 'live' });
+// [{ id: 'testnet-blend-3', name: 'Blend USDC Series 3', asset: 'USDC', daysToMaturity: 28, ... }, ...]
+const series = spield.series('testnet-blend-3');
 
-// Write
-await client.tokens.ensurePtTrustline();       // once per wallet, before receiving PT
-await client.router.buyPt({ usdcIn: '100' });  // 1% slippage floor by default
+// 2. See what it offers right now
+const info = await series.getInfo();
+info.impliedApyPct;   // fixed APY a PT buyer locks in today, e.g. 4.8
+info.actions.buyPt;   // false if the pool is empty or the series matured
+info.warnings;        // plain-English reasons when something is unavailable
+
+// 3. Lock a fixed rate
+const quote = await series.quoteBuyPt({ amount: '100' });  // 100 USDC
+quote.fixedApyPct;                                         // after price impact
+await series.buyPt({ amount: '100' });                     // adds the PT trustline first if needed
+
+// 4. At maturity
+await series.redeem();                                     // all PT back to USDC
 ```
 
-Every write simulates before it asks for a signature, submits only after wallet approval, and
-resolves to `{ hash, status: 'success', explorerUrl }` once the network confirms it.
+Every write simulates first, asks the wallet to sign, submits, and resolves once the network
+confirms it:
 
-## The protocol model
-
-USDC wraps into **SR**, a yield-bearing share token over a Blend strategy. SR splits into **PT**
-(principal, redeems 1:1 at expiry) and **YT** (the yield until expiry). PT trades against SR on the
-market, and the fixed-rate vault sells a guaranteed coupon out of its PT inventory.
-
-```
-USDC ──sr.deposit──▶ SR ──yield.mintPy──▶ PT + YT
-                     ▲                     │
-                     └──yield.redeemPy─────┘
+```ts
+{ hash, explorerUrl, status: 'success', steps: [/* one entry per signed transaction */] }
 ```
 
-SR is a share token, so **one SR is not one USDC** — use `sr.previewDeposit` / `sr.previewRedeem`,
-or `sr.srToUnderlying` / `sr.underlyingToSr` with the current `exchangeRate`.
+## How Spield works, in one paragraph
 
-## Namespaces
+A deposit is split into two tokens that expire on the series' maturity date. **PT** (principal
+token) is worth one unit of the asset at maturity, and trades below that before it, so buying PT
+today locks in a fixed rate. **YT** (yield token) receives all the variable yield until maturity, so
+buying YT is a leveraged bet that rates go up. Each series has a market where PT and YT trade.
 
-| Namespace | What it does |
+| Source | Series asset | Where the yield comes from |
+|---|---|---|
+| `blend` | USDC | Supplying USDC on Blend |
+| `ustry` | USTRY | Etherfuse tokenized US Treasuries, priced by a NAV feed |
+
+## The API
+
+### Client
+
+| Call | What it does |
 |---|---|
-| `client.sr` | Wrap USDC into SR shares; unwrap fully or partially; previews, exchange rate, deposit cap |
-| `client.strategy` | Blend rate guard, position value, withdrawable liquidity, claimable emissions |
-| `client.yield` | Mint/redeem PT + YT, read and claim interest, transfer YT, engine solvency |
-| `client.market` | PT/SR quotes and trades, YT trades, LP add/remove, reserves and implied APY |
-| `client.vault` | Fixed-rate quotes, receipts, deposit, redeem, harvest |
-| `client.router` | One-transaction USDC routes for PT, redemption, and yield claims |
-| `client.tokens` | USDC/SR/PT/YT balances and the single required PT trustline |
-| `client.portfolio` | Wallet-wide balances, interest, LP position, vault receipts, in one call |
-| `client.protocol` | Cross-contract health and yield-engine solvency |
+| `new SpieldClient({ signer?, series?, defaultSeries?, registry? })` | Testnet by default. `series` replaces the built-in registry; `registry: false` turns off the hosted list |
+| `listSeries({ source?, status? })` | Every known series, newest maturity first. No network call |
+| `series(id?)` | A handle for one series. Without an id: your `defaultSeries`, else the newest live Blend series |
+| `blendSeries(id?)` / `ustrySeries(id?)` | The same, typed to one source (no narrowing needed); without an id, the newest live series of that source |
+| `getPortfolio({ owner? })` | Every non-empty position across all series, live and matured |
+| `loadSeries({ refresh? })` | Adds series launched after this SDK version, from Spield's signed hosted list. Starts on its own; await it at startup |
 
-Two orchestration helpers live on the client itself: `client.buyYtFromUsdc()` and
-`client.sellYtToUsdc()` (see *Two signatures for YT* below).
+### Every series (Blend and USTRY)
 
-See **[USAGE.md](./USAGE.md)** for a worked example of every flow.
+Amounts you spend or receive are in the series asset: USDC for Blend, USTRY for USTRY. PT and YT
+amounts are token units (on USTRY, one PT or YT is $1 of USD face).
 
-## What you need to know
+| Goal | Quote | Do it |
+|---|---|---|
+| Market data and what is possible now | | `getInfo()` |
+| A wallet's holdings, valued | | `getPosition({ owner? })` |
+| Lock a fixed rate | `quoteBuyPt({ amount })` | `buyPt({ amount })` |
+| Exit a fixed rate early | `quoteSellPt({ pt })` | `sellPt({ pt })` |
+| Go long yield | `quoteBuyYt({ yt })` | `buyYt({ yt })` |
+| Exit a yield position | `quoteSellYt({ yt })` | `sellYt({ yt })` |
+| Get the asset back | `getPosition().redeemable` | `redeem({ pt? })` (with no `pt`: everything, including loose SR or USTRY receipts) |
+| Collect accrued yield | `getPosition().claimableYield` | `claimYield()` |
+| Set up trustlines ahead of time | | `ensureTrustlines()` |
+| Static facts (id, asset, maturity, status), no network call | | `summary()` |
 
-**Amounts.** Strings and numbers are human amounts; a `bigint` is already in base units. Every
-protocol token uses 7 decimals. Prices, APYs and exchange rates use 12-decimal fixed point and come
-back as exact `bigint`s (plus a `…Number` / `…Pct` field where a display value helps).
+Trades accept `slippageBps` (default `100`, 1%) and explicit bounds (`minPtOut`, `minAmountOut`,
+`maxAmountIn`). Writes accept `signer` to override the client's, and `onProgress` for multi-step
+actions.
+
+### Blend series only: the fixed-rate vault
+
+The simplest fixed rate: deposit USDC, get a receipt with a guaranteed payout at maturity. No PT, no
+trustline.
+
+```ts
+if (series.source === 'blend') {
+  await series.fixedRate.quote({ amount: '100' });          // { payout, ratePct }
+  await series.fixedRate.deposit({ amount: '100' });
+  // the receipt shows up in getPosition().fixedRateReceipts right away;
+  // once `redeemable` is true (after maturity):
+  await series.fixedRate.redeem({ receiptId: 3 });
+}
+```
+
+### USTRY series only: the NAV feed
+
+```ts
+const ustry = spield.series('testnet-ustry-2');
+if (ustry.source === 'ustry') await ustry.getNav();  // { priceUsd, updatedAt, fresh, maxAgeSeconds }
+```
+
+New USTRY entering a series is priced by the NAV feed, so actions that mint new PT and YT pause while
+the feed is stale. Exits (selling, redeeming, claiming) never wait on the feed. `getInfo().actions`
+and `getInfo().warnings` tell you which state the series is in.
+
+## Things worth knowing
+
+**Choose a series explicitly in production code.** Series last weeks, not months. `series()` with no
+id follows the newest live Blend series (or any live series once none is left), which is handy for demos but changes under you when a new
+series launches. Pass an id, or set `defaultSeries`.
+
+**New series arrive without an SDK upgrade.** The client downloads Spield's signed series list
+when it is created and adds any series launched after your SDK version. Await it once at startup:
+`await spield.loadSeries()`. If the list is unreachable or its signature does not match the key
+pinned in the SDK, the built-in series stay in use and nothing breaks. The list can add series but
+never change one the SDK already ships. See [USAGE.md](./USAGE.md#new-series-arrive-without-an-sdk-upgrade).
+
+**Matured series stay in the registry.** Holders still redeem and claim through them. `getPortfolio`
+scans all of them so nothing redeemable is missed.
+
+**Amounts.** Strings and numbers are human amounts (`'10.5'`). A `bigint` is already in base units.
+Every Spield token has 7 decimals. Results come back as `TokenAmount`:
+`{ raw: 105000000n, formatted: '10.5', decimals: 7, symbol: 'USDC' }`.
 
 ```ts
 import { fromBaseUnits, toBaseUnits } from '@spield/sdk';
@@ -83,131 +150,132 @@ toBaseUnits('10.25');      // 102500000n
 fromBaseUnits(102500000n); // "10.25"
 ```
 
-**One trustline.** PT is the only classic asset, so it is the only trustline a wallet needs. The
-yield engine contract *is* the YT token — YT is a contract token and must **not** get a trustline.
-Call `client.tokens.ensurePtTrustline()` once before any flow that delivers PT.
+**Trustlines are automatic.** Blend PT and USTRY are classic Stellar assets. When an action would
+deliver one the wallet does not trust yet, the SDK adds the trustline as a first step (one extra
+signature, reported through `onProgress` and listed in `steps`). Call `ensureTrustlines()` up front
+if you prefer to do it during onboarding.
 
-**Quotes lag; execution does not.** `quote_*` are views, and a view cannot synchronize SR's stored
-rate — so a quote can slightly over-state a sale. The router already handles this: leave `minOut`
-off and it simulates the real entry point (the same synchronized code path the submission runs) and
-applies a 1% floor to *that*, falling back to the quote when simulation cannot run. Pass an explicit
-`minPtOut` / `minUsdcOut` to override, or `slippageBps` to change the floor.
-
-**Two signatures for YT.** The deployed Blend-backed stack cannot fit a YT wrap+trade or
-trade+unwrap into a single Soroban transaction, so `client.buyYtFromUsdc()` and
-`client.sellYtToUsdc()` deliberately use up to two wallet signatures and report progress:
+**Some actions take two signatures.** A Blend YT buy or sell does not fit in one Soroban
+transaction against the live Blend pool, so `buyYt` signs a `wrap` then a `buy`, and `sellYt` a
+`sell` then an `unwrap`. If the second step fails, you get a `SpieldPartialActionError` listing the
+step that already confirmed; read `getPosition()` before retrying, because retrying repeats it.
 
 ```ts
-await client.buyYtFromUsdc({
-  ytOut: '100',
-  onProgress: (step, i, total) => console.log(step, `${i}/${total}`),
+await series.buyYt({
+  yt: '50',
+  onProgress: (step, i, total) => console.log(`${step} ${i}/${total}`), // wrap 1/2, buy 2/2
 });
 ```
 
-**A deposit cap is in force.** SR caps total deposits — currently 200 USDC on Testnet. Read
-`sr.getState()` for `depositCap`, `depositHeadroom` and `depositCapReached` rather than assuming;
-a reached cap blocks new deposits only, never redemptions.
+**Progress step names.** `onProgress(step, index, total)` reports, in order, whichever of these an
+action needs: `trustline`, `wrap`, `buy`, `sell`, `unwrap`, `finalize`, `redeem`, `withdraw`, `sync`,
+`claim`, `deposit`.
 
-**Honest-value reads.** `sr.exchangeRate` is a high-water mark that ratchets up and never falls, so
-everything built on it can over-report once Blend takes a real loss. These read the venue with no
-monotonicity guard and keep answering while guarded exits are frozen:
+**Check `actions` before showing a button.** `getInfo().actions` says what works right now (series
+matured, pool empty, deposit cap reached, NAV stale, vault out of capacity) and `warnings` says why.
 
-```ts
-await client.sr.getRealizableRate();                 // what a share is actually worth
-await client.sr.getRealizableValue({ shares });      // a holder's actual pro-rata claim
-await client.strategy.getPositionValueUnguarded();   // the whole Blend position, live rate
-await client.strategy.getClaimableEmissions();       // unclaimed BLND (0 today, see below)
-```
+## Wallets and signers
 
-Sitting slightly *above* the stored rate is normal; only the other direction is interesting.
-`getClaimableEmissions()` reads `0` because Blend pays emissions to XLM suppliers and USDC
-borrowers, not the USDC-supplier side Spield is on — allocations rotate each cycle, so that can
-change. Claiming is permissionless and pays a destination fixed in contract storage, so an
-integrator can trigger it but never redirect it.
+In a browser, let users connect the wallet they already have, from `@spield/sdk/wallets`:
+
+| Call | What it does |
+|---|---|
+| `pickWallet({ title?, theme? })` | A ready-made picker dialog. Resolves to a connected wallet, or `null` if closed |
+| `connectWallet(id)` | Connect one wallet: `'freighter'`, `'xbull'`, `'lobstr'`, `'albedo'`, `'rabet'`, `'hana'` |
+| `restoreWallet()` | Last time's wallet, without a prompt, or `null`. Call it on page load |
+| `listWallets()` | Every supported wallet and whether this browser has it, to build your own picker |
+
+The connected wallet is a signer (`new SpieldClient({ signer: wallet })`) with `id`, `name`,
+`address`, `onChange(fn)` for account switches and `disconnect()`. Connecting refuses a wallet set to
+the wrong network, and every signature is checked against the connected account and network before
+it is submitted, each with a message saying what to fix. See
+[USAGE.md](./USAGE.md#setup-and-signers).
+
+Other signers, from the root import:
+
+| Signer | Use it for |
+|---|---|
+| `new FreighterSigner(freighterApi)` | Freighter without the wallets module (pass the `@stellar/freighter-api` module) |
+| `new KeypairSigner(secret)` | Scripts, bots and backends. Never ship a funded secret to a browser |
+| `new ManualSigner(address, signFn)` | Any other wallet (Stellar Wallets Kit, xBull, LOBSTR, a passkey) |
+
+Anything with `getAddress()` and `signTransaction(xdr, { networkPassphrase, address })` works.
 
 ## Errors
 
-Contract reverts are mapped to plain English from the protocol's own error enum, per contract, so
-`Error(Contract, #107)` arrives as *"The deposit would exceed the SR deposit cap. Check the
-remaining headroom."* The SDK exports `SpieldValidationError`, `SpieldSignerError`,
-`SpieldContractError`, `SpieldRpcError` and `SpieldConfigurationError`, all carrying a `code` and
-the original `cause`.
+Contract reverts are translated to plain English per contract, so `Error(Contract, #107)` arrives as
+*"The deposit would exceed the SR deposit cap. Check the remaining headroom."*
 
-Confirmation polls RPC for up to two minutes by default, because Testnet can index an accepted
-transaction well after ledger close. Tune it with `confirmationTimeoutMs` and
-`confirmationPollIntervalMs` in the client options.
-
-## Live Testnet deployment
-
-`testnet()` tracks the **2026-08-30 redeploy**, verified live. `src/config.ts` is the source of
-truth; these are the addresses it carries:
-
-| | Contract |
+| Class | When |
 |---|---|
-| SR (share token) | `CDYAM3NGY5I3SUGPCDQUS25MGCIWT2YOBDSWYT6SJNIPN6A6OOUSSCZY` |
-| Blend strategy | `CDPNSWSBVBRF52SED6UD7T2VQH6XODLEHXSCFTZHQP73SNYTKIHP5R2B` |
-| Yield engine (also the YT token) | `CDS2Q6L3QCUK4KX633M7QH53GC76EVOUAK7WJ54T3AP3J6IGXIM3LURD` |
-| PT/SR market | `CBL7Z3BONITNSWO7NJLT67464HLVVQF5G3REI3XT6KUCK7YNHPICJX5A` |
-| Fixed-rate vault | `CDKV7Z7FF3DA57LSO2JA6GFKAIDDIDMZD5XWCMV7G5I3E4ZA3NN2NMH7` |
-| Router | `CDP3VUYH3GEGNOF4XUHKMP5GBTH3SBCL5R3GM5ZTVQAGV7FOAPAQJTGE` |
-| PT (SAC) | `CB3T6FOMAH77Z2FMSA2IEVLQEIYOQRRFP7JMJMJGMUCO6HGOOZJZJ7OC` |
-| USDC (SAC) | `CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU` |
+| `SpieldValidationError` | Bad input, caught before any network call |
+| `SpieldSignerError` | No signer, or the wallet refused |
+| `SpieldContractError` | The contract would revert (simulation failed), or the transaction failed on chain (the message says why) |
+| `SpieldRpcError` | RPC unreachable, account not funded, submission or confirmation failed |
+| `SpieldConfigurationError` | Unknown series id, bad client options |
+| `SpieldPartialActionError` | A multi-step action stopped after an earlier step confirmed |
 
-PT trustline asset: **`SPLDPT7`**, issuer `GDTM2UMJEO6LV5HE2SI56IEWNX5OAF5HV2XNZMVZEDXMMPHZUWXSSLQU`.
+All extend `SpieldSdkError` and carry a `code` and the original `cause`. Confirmation waits up to two
+minutes by default (`confirmationTimeoutMs`).
 
-These contracts carry the full current ABI — keep-alives (`bumpHolder` / `bumpLp` / `bumpReceipt`),
-caller-bounded LP minting via `addLiquidity({ minShares })`, resumable vault redemption
-(`getRedeemRemaining`, `receipt.collected`), `vault.getSurplus()`, and the honest-value reads above.
-Where an older deployment lacks an entry point the SDK degrades instead of throwing: reads fall back
-or return `null`, and `addLiquidity` uses the three-argument call when `minShares` is zero.
+## Testnet series
 
-### Scope
+These ship inside the SDK (`TESTNET_SERIES` in [`src/config.ts`](./src/config.ts)). Series launched
+later come from the hosted list through `loadSeries()`.
 
-Testnet only. There is no mainnet configuration in this SDK. Point it at any other deployment with
-`customNetwork()` — see [USAGE.md](./USAGE.md#custom-deployments) for the full shape.
+| id | Asset | Maturity (UTC) |
+|---|---|---|
+| `testnet-blend-3` | USDC | 2026-12-17 |
+| `testnet-ustry-2` | USTRY | 2026-11-28 |
+| `testnet-blend-2` | USDC | 2026-11-22 |
+| `testnet-blend-1` | USDC | 2026-09-29 (matured) |
 
-## Development and verification
+Getting test funds: Blend series use Blend's Testnet USDC
+(`USDC:GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56`). USTRY series use Testnet USTRY
+(`USTRY:GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4`), which trades against Circle's
+Testnet USDC on the Stellar DEX.
+
+### Your own deployment
+
+```ts
+import { SpieldClient, TESTNET_SERIES, defineSeries } from '@spield/sdk';
+
+const mySeries = defineSeries({
+  id: 'my-blend-4', name: 'Blend USDC Series 4', source: 'blend', expiry: 1800000000,
+  contracts: { sr, strategy, yieldEngine, market, vault, router, pt, usdc },
+  ptAsset: { code: 'SPLDPT10', issuer: 'G...' },
+});
+const spield = new SpieldClient({ series: [mySeries, ...TESTNET_SERIES] });
+```
+
+`customNetwork({ networkName, networkPassphrase, rpcUrl, horizonUrl, explorerUrl })` points the
+client at another RPC, such as a local quickstart.
+
+## Advanced: per-contract clients
+
+The series API covers what an app normally needs. For anything else (minting PT and YT directly,
+providing liquidity, keep-alives, protocol health, rate guards), import the per-contract clients:
+
+```ts
+import { blendDeployment, SorobanClient, SrMarketClient } from '@spield/sdk/advanced';
+```
+
+They mirror the contracts one to one and do less for you: amounts are in contract units (SR shares,
+not USDC) and there is no automatic trustline. See [USAGE.md](./USAGE.md#advanced).
+
+## Development
 
 ```bash
 pnpm install
 pnpm run typecheck
-pnpm test              # 116 unit + integration tests, no network
+pnpm test                    # unit + integration, no network
 pnpm run build
-pnpm run test:package  # imports the built ESM and CJS bundles
-pnpm run test:e2e:testnet
-pnpm run test:all      # typecheck + test + build + test:package + the local-stack suite
+pnpm run test:package        # imports the built ESM and CJS bundles, both entry points
+pnpm run test:e2e:testnet    # live reads against every Testnet series
 ```
 
-The Testnet read suite checks SR, Blend liquidity, yield-engine solvency, PT/SR reserves and prices,
-vault backing and router quotes against the checked-in live deployment, and cross-checks that the
-engine, market and vault all agree on one series expiry. The write smoke test is skipped unless a
-disposable funded `SPIELD_E2E_SECRET` is provided (copy `.env.e2e.example`); it only creates and
-verifies the PT trustline.
-
-## Test app and examples
-
-A browser console that exercises every SDK method against Testnet — from the SDK root:
-
-```bash
-pnpm demo          # vite dev server on http://localhost:5173
-```
-
-On a fresh clone, install the app's own dependencies first:
-`cd examples/sdk-test-app && npm install`.
-
-Reads work without a wallet. Writing uses the same multi-wallet connector as the Spield frontend
-(Freighter, xBull, Rabet, Hana, LOBSTR, Albedo) and needs a disposable funded Testnet account.
-See [the demo README](./examples/sdk-test-app/README.md).
-
-`examples/` also holds six small runnable programs — `amount-utils`, `protocol-health`,
-`market-quotes`, `portfolio-snapshot`, `fixed-rate-vault` and `error-handling`. All are read-only,
-and `amount-utils` needs no network at all. Each installs and runs from its own directory:
-
-```bash
-cd examples/protocol-health && npm install && npm start
-```
-
-They are not pnpm workspace members, so a `pnpm --filter` from the SDK root will not find them.
+The Testnet write suite runs only when `SPIELD_E2E_SECRET` holds a disposable funded account
+(copy `.env.e2e.example`).
 
 ---
 
