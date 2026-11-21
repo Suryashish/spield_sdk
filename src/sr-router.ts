@@ -131,7 +131,7 @@ export class SrRouterClient {
         (await this.quoteBuyPt({ usdcIn })).raw,
       );
       // Only a zero quote means "cannot fill"; a zero floor from 100% slippage is the caller's choice.
-      if (basis <= 0n) throw new SpieldValidationError('No PT quote is available for that size.');
+      if (basis <= 0n) throw new SpieldValidationError('No PT quote is available for that size.', undefined, 'no_liquidity');
       minOut = slippageFloor(basis, input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS);
     } else {
       minOut = assertNonNegativeAmount(input.minPtOut, this.network.decimals); // 0 means no floor

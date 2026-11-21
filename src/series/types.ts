@@ -1,4 +1,5 @@
 import type { SeriesSource } from '../config';
+import type { SpieldErrorReason, SpieldSdkError } from '../errors';
 import type { SpieldSigner } from '../signer';
 import type { TokenAmount, TransactionResult } from '../types';
 
@@ -143,6 +144,43 @@ export type TradeOptions = WriteOptions & {
 };
 
 /**
+ * What `preview()` found, without signing or sending anything. When `ok`, the action passed every
+ * check the SDK makes and would ask for `signatures` signatures, one per entry in `steps`. When not,
+ * `reason` and `message` are what the action itself would have thrown.
+ */
+export type ActionPreview = {
+  ok: boolean;
+  /** Signing steps in order, e.g. `['trustline', 'buy']` or `['wrap', 'buy']`. */
+  steps: string[];
+  signatures: number;
+  /**
+   * True when the first transaction is a contract call and the network simulated it successfully.
+   * False when the first step is a trustline (the contract call depends on it, so it cannot be
+   * simulated yet) or when the preview failed.
+   */
+  simulated: boolean;
+  reason?: SpieldErrorReason;
+  message?: string;
+  error?: SpieldSdkError;
+};
+
+/** Inputs `preview(action, input)` takes: the action's own input, without signer or onProgress. */
+export type PreviewInputs = {
+  buyPt: { amount: AmountInput; minPtOut?: AmountInput; slippageBps?: number };
+  sellPt: { pt: AmountInput; minAmountOut?: AmountInput; slippageBps?: number };
+  buyYt: { yt: AmountInput; maxAmountIn?: AmountInput; slippageBps?: number };
+  sellYt: { yt: AmountInput; minAmountOut?: AmountInput; slippageBps?: number };
+  redeem: { pt?: AmountInput; slippageBps?: number };
+  claimYield: { slippageBps?: number };
+};
+/** Blend series can also preview the fixed-rate vault; on a USTRY series these return `ok: false`. */
+export type BlendPreviewInputs = PreviewInputs & {
+  'fixedRate.deposit': { amount: AmountInput };
+  'fixedRate.redeem': { receiptId: number };
+};
+export type PreviewAction = keyof BlendPreviewInputs;
+
+/**
  * One series, Blend or USTRY, with the same verbs. Get one from `client.series(id)`.
  *
  * Asset amounts (`amount`, `amountIn`, `amountOut`) are in the series asset: USDC for Blend series,
@@ -180,6 +218,14 @@ export interface SpieldSeriesBase extends SeriesSummary {
 
   /** Collect accrued YT yield, paid in the series asset. */
   claimYield(input?: TradeOptions): Promise<ActionResult>;
+
+  /**
+   * Dry-run an action: every check it makes plus the network simulation of its first transaction,
+   * stopping where a wallet would be asked to sign. Nothing is signed or sent. Use it to enable a
+   * button, explain why it is disabled, or show "2 signatures needed" before the user clicks.
+   * `owner` defaults to the signer's address.
+   */
+  preview<A extends PreviewAction>(action: A, input?: BlendPreviewInputs[A], options?: { owner?: string }): Promise<ActionPreview>;
 }
 
 export interface BlendSeries extends SpieldSeriesBase {

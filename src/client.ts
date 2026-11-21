@@ -1,7 +1,7 @@
-import { ownerOrSigner } from './internal';
+import { errorText, ownerOrSigner, pinSigner, signerAddress } from './internal';
 import { tokenAmount } from './amount';
 import { TESTNET_SERIES, testnet, type SeriesConfig, type SeriesSource, type SpieldNetwork } from './config';
-import { SpieldConfigurationError, SpieldSignerError, SpieldValidationError } from './errors';
+import { SpieldConfigurationError, SpieldSdkError, SpieldSignerError, SpieldValidationError, type SpieldErrorReason } from './errors';
 import {
   fetchSeriesRegistry,
   validateSeriesConfig,
@@ -11,8 +11,10 @@ import {
 import { createBlendSeries } from './series/blend';
 import { summarize, type SeriesContext } from './series/context';
 import type {
+  ActionResult,
   BlendSeries,
   SeriesAsset,
+  SeriesInfo,
   SeriesPosition,
   SeriesStatus,
   SeriesSummary,
@@ -68,8 +70,46 @@ export type Portfolio = {
   /** `estimatedValue` summed per asset (USDC and USTRY are never added together). */
   totals: Partial<Record<SeriesAsset, TokenAmount>>;
   /** Series that could not be read (RPC hiccup, archived contract). The rest of the portfolio is still valid. */
-  errors: { seriesId: string; message: string }[];
+  errors: SeriesReadError[];
 };
+
+/** A series that could not be read, with the same `reason` the call would have thrown. */
+export type SeriesReadError = { seriesId: string; message: string; reason?: SpieldErrorReason };
+
+/** `getAllInfo()`: every series' market data in one call. */
+export type AllSeriesInfo = {
+  /** Newest maturity first, like `listSeries()`. */
+  series: SeriesInfo[];
+  /** Series whose info could not be read; the rest are still valid. */
+  errors: SeriesReadError[];
+};
+
+/** One action `redeemMatured()` ran (or tried). */
+export type RedeemMaturedStep = {
+  seriesId: string;
+  /** `getPosition` when the series could not even be read. */
+  action: 'redeem' | 'claimYield' | 'fixedRate.redeem' | 'getPosition';
+  /** For `fixedRate.redeem`: which vault receipt. */
+  receiptId?: number;
+  ok: boolean;
+  result?: ActionResult;
+  reason?: SpieldErrorReason;
+  message?: string;
+};
+
+export type RedeemMaturedResult = {
+  owner: string;
+  /** Everything that was attempted, in order. Empty when nothing matured was held. */
+  steps: RedeemMaturedStep[];
+  /**
+   * Set when the run stopped early because of the wallet (the user declined, a wallet error, the
+   * wrong network or account), so the user is not asked again for every remaining item.
+   */
+  stoppedBy?: { reason: SpieldErrorReason; message: string };
+};
+
+/** Wallet problems that would repeat for every remaining item, so redeemMatured stops on them. */
+const STOP_REASONS: ReadonlySet<SpieldErrorReason> = new Set(['wallet_rejected', 'wallet_error', 'wrong_network', 'wrong_account', 'unfunded_account']);
 
 /**
  * The Spield client.
@@ -217,14 +257,14 @@ export class SpieldClient {
       ?? this.listSeries({ source: 'blend', status: 'live' })[0]?.id
       ?? this.listSeries({ status: 'live' })[0]?.id;
     if (!resolved) {
-      throw new SpieldConfigurationError(`No live series is configured. Pass a series id; see listSeries().${this.registryHint()}`);
+      throw new SpieldConfigurationError(`No live series is configured. Pass a series id; see listSeries().${this.registryHint()}`, undefined, 'unknown_series');
     }
     const cached = this.handles.get(resolved);
     if (cached) return cached;
     const config = this.configs.find((c) => c.id === resolved);
     if (!config) {
       const known = this.configs.map((c) => c.id).join(', ');
-      throw new SpieldConfigurationError(`Unknown series "${resolved}". Known series: ${known}.${this.registryHint()}`);
+      throw new SpieldConfigurationError(`Unknown series "${resolved}". Known series: ${known}.${this.registryHint()}`, undefined, 'unknown_series');
     }
     const handle = config.source === 'blend'
       ? createBlendSeries(config, this.context)
@@ -236,18 +276,18 @@ export class SpieldClient {
   /** Typed shortcut for a Blend series; throws if the id is a USTRY series. */
   blendSeries(id?: string): BlendSeries {
     const resolved = id ?? this.listSeries({ source: 'blend', status: 'live' })[0]?.id;
-    if (!resolved) throw new SpieldConfigurationError(`No live Blend series is configured. Pass a series id.${this.registryHint()}`);
+    if (!resolved) throw new SpieldConfigurationError(`No live Blend series is configured. Pass a series id.${this.registryHint()}`, undefined, 'unknown_series');
     const s = this.series(resolved);
-    if (s.source !== 'blend') throw new SpieldConfigurationError(`Series "${s.id}" is not a Blend series.`);
+    if (s.source !== 'blend') throw new SpieldConfigurationError(`Series "${s.id}" is not a Blend series.`, undefined, 'unknown_series');
     return s;
   }
 
   /** Typed shortcut for a USTRY series; defaults to the newest live one. */
   ustrySeries(id?: string): UstrySeries {
     const resolved = id ?? this.listSeries({ source: 'ustry', status: 'live' })[0]?.id;
-    if (!resolved) throw new SpieldConfigurationError(`No live USTRY series is configured. Pass a series id.${this.registryHint()}`);
+    if (!resolved) throw new SpieldConfigurationError(`No live USTRY series is configured. Pass a series id.${this.registryHint()}`, undefined, 'unknown_series');
     const s = this.series(resolved);
-    if (s.source !== 'ustry') throw new SpieldConfigurationError(`Series "${s.id}" is not a USTRY series.`);
+    if (s.source !== 'ustry') throw new SpieldConfigurationError(`Series "${s.id}" is not a USTRY series.`, undefined, 'unknown_series');
     return s;
   }
 
@@ -269,7 +309,7 @@ export class SpieldClient {
       if (r.status === 'fulfilled') {
         if (!r.value.isEmpty) positions.push(r.value);
       } else {
-        errors.push({ seriesId: ids[i], message: r.reason instanceof Error ? r.reason.message : String(r.reason) });
+        errors.push(readError(ids[i], r.reason));
       }
     });
     const sums: Partial<Record<SeriesAsset, bigint>> = {};
@@ -280,7 +320,94 @@ export class SpieldClient {
     }
     return { owner, positions, totals, errors };
   }
+
+  /**
+   * Market data for every series (or those matching the filter) in one call, read in parallel.
+   * A series that cannot be read lands in `errors` instead of failing the whole call.
+   */
+  async getAllInfo(filter: ListSeriesFilter = {}): Promise<AllSeriesInfo> {
+    await this.loadSeries();
+    const ids = this.listSeries(filter).map((s) => s.id);
+    const settled = await Promise.allSettled(ids.map((id) => Promise.resolve().then(() => this.series(id).getInfo())));
+    const series: SeriesInfo[] = [];
+    const errors: SeriesReadError[] = [];
+    settled.forEach((r, i) => (r.status === 'fulfilled' ? series.push(r.value) : errors.push(readError(ids[i], r.reason))));
+    return { series, errors };
+  }
+
+  /**
+   * Settle everything matured for the signer's wallet: redeem PT (and, on USTRY, finalize first and
+   * withdraw unsplit receipts), claim accrued yield, and redeem matured fixed-rate vault receipts,
+   * across every matured series. Runs one transaction at a time (one account's transactions must
+   * be sequential) and never stops at a failure: each attempt is reported in `steps` with its reason.
+   * For a bot, run it on a schedule; when nothing matured is held, `steps` is empty.
+   */
+  async redeemMatured(
+    input: {
+      signer?: SpieldSigner;
+      /** Called before each signature, like a write's onProgress, with the series and action. */
+      onProgress?: (event: { seriesId: string; action: RedeemMaturedStep['action']; step: string; index: number; total: number }) => void;
+    } = {},
+  ): Promise<RedeemMaturedResult> {
+    const owner = await signerAddress(input.signer ?? this.context.signer);
+    // The whole run stays on this account, even if the user switches accounts in the wallet.
+    const signer = pinSigner((input.signer ?? this.context.signer)!, owner);
+    await this.loadSeries();
+    const steps: RedeemMaturedStep[] = [];
+    let stoppedBy: RedeemMaturedResult['stoppedBy'];
+    const record = (step: RedeemMaturedStep, err?: unknown) => {
+      steps.push(step);
+      if (err instanceof SpieldSdkError && STOP_REASONS.has(err.reason)) stoppedBy = { reason: err.reason, message: err.message };
+    };
+    for (const { id: seriesId } of this.listSeries({ status: 'matured' })) {
+      if (stoppedBy) break;
+      const attempt = async (action: RedeemMaturedStep['action'], run: (onProgress: ProgressCallbackLike) => Promise<ActionResult>, receiptId?: number) => {
+        if (stoppedBy) return;
+        const onProgress: ProgressCallbackLike = (step, index, total) => input.onProgress?.({ seriesId, action, step, index, total });
+        try {
+          record({ seriesId, action, receiptId, ok: true, result: await run(onProgress) });
+        } catch (err) {
+          const e = readError(seriesId, err);
+          record({ seriesId, action, receiptId, ok: false, reason: e.reason, message: e.message }, err);
+        }
+      };
+      const read = async () => {
+        try {
+          return await this.series(seriesId).getPosition({ owner });
+        } catch (err) {
+          const e = readError(seriesId, err);
+          record({ seriesId, action: 'getPosition', ok: false, reason: e.reason, message: e.message }, err);
+          return undefined;
+        }
+      };
+      const s = this.series(seriesId);
+      const position = await read();
+      if (!position) continue;
+      if (position.redeemable.raw > 0n) await attempt('redeem', (onProgress) => s.redeem({ signer, onProgress }));
+      // Read again: redeeming (and, on USTRY, finalizing) can change what is claimable.
+      const afterRedeem = position.redeemable.raw > 0n && !stoppedBy ? await read() : position;
+      if (afterRedeem && afterRedeem.claimableYield.raw > 0n) {
+        await attempt('claimYield', (onProgress) => s.claimYield({ signer, onProgress }));
+      }
+      if (s.source === 'blend' && afterRedeem) {
+        for (const r of afterRedeem.fixedRateReceipts) {
+          if (r.open && r.redeemable) {
+            await attempt('fixedRate.redeem', (onProgress) => s.fixedRate.redeem({ receiptId: r.receiptId, signer, onProgress }), r.receiptId);
+          }
+        }
+      }
+    }
+    return { owner, steps, ...(stoppedBy ? { stoppedBy } : {}) };
+  }
 }
+
+type ProgressCallbackLike = (step: string, index: number, total: number) => void;
+
+const readError = (seriesId: string, err: unknown): SeriesReadError => ({
+  seriesId,
+  message: errorText(err),
+  ...(err instanceof SpieldSdkError ? { reason: err.reason } : {}),
+});
 
 const RETRY_FAILED_LOAD_MS = 30_000;
 

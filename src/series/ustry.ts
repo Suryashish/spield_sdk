@@ -1,4 +1,6 @@
-import { ownerOrSigner } from '../internal';
+import { dispatchPreview, previewAction } from './preview';
+import { ustryClassifier } from '../error-reasons';
+import { ownerOrSigner, pinSigner } from '../internal';
 import { assertNonNegativeAmount, assertPositiveAmount, fromBaseUnits, tokenAmount } from '../amount';
 import type { SpieldNetwork, UstrySeriesConfig } from '../config';
 import { SpieldConfigurationError, SpieldRpcError, SpieldSignerError, SpieldValidationError } from '../errors';
@@ -34,8 +36,11 @@ import {
 import { runSteps, withTrustline, type ActionStep } from './actions';
 import { summarize, type SeriesContext } from './context';
 import type {
+  ActionPreview,
   ActionResult,
   AmountInput,
+  BlendPreviewInputs,
+  PreviewAction,
   PtBuyQuote,
   SeriesActions,
   SeriesInfo,
@@ -132,6 +137,7 @@ class UstrySeriesHandle implements UstrySeries {
       new SorobanClient({
         network: ctx.network,
         resolveError: ustryErrorResolver(config),
+        classifyError: ustryClassifier(config.contracts),
         signer: ctx.signer,
         simulationSource: ctx.simulationSource,
         confirmationTimeoutMs: ctx.confirmationTimeoutMs,
@@ -173,7 +179,7 @@ class UstrySeriesHandle implements UstrySeries {
   private async signerOf(input?: { signer?: SpieldSigner }) {
     const signer = input?.signer ?? this.ctx.signer;
     const owner = await signerAddress(signer);
-    return { signer, owner };
+    return { signer: pinSigner(signer!, owner), owner };
   }
 
   private requireMarket(): UstryMarketClient {
@@ -187,6 +193,8 @@ class UstrySeriesHandle implements UstrySeries {
     if (this.now() >= this.config.expiry) {
       throw new SpieldValidationError(
         `${this.config.name} matured on ${dateOf(this.config.expiry)}, so ${action} is closed. Use redeem() to turn PT back into USTRY.`,
+        undefined,
+        'series_matured',
       );
     }
   }
@@ -237,6 +245,11 @@ class UstrySeriesHandle implements UstrySeries {
   }
 
   // ------------------------------------------------------------------ NAV
+
+  async preview<A extends PreviewAction>(action: A, input?: BlendPreviewInputs[A], options: { owner?: string } = {}): Promise<ActionPreview> {
+    return previewAction(() => ownerOrSigner(options.owner, this.ctx.signer), (signer, onProgress) =>
+      dispatchPreview(this as unknown as Record<string, unknown>, action, input, signer, onProgress));
+  }
 
   async getNav() {
     const [status, cfg] = await Promise.all([this.series.getStatus(), this.series.getConfig()]);
@@ -431,7 +444,7 @@ class UstrySeriesHandle implements UstrySeries {
     const market = this.requireMarket();
     this.requireLive('PT trading');
     const [ptOut, state] = await Promise.all([market.quoteBuyPt(amountIn), this.series.getState()]);
-    if (ptOut.raw <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (ptOut.raw <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.', undefined, 'no_liquidity');
     const payout = faceToUstry(ptOut.raw, state.factor);
     const secondsLeft = Math.max(1, this.config.expiry - this.now());
     const apy = (Math.pow(Number(payout) / Number(amountIn), YEAR_SECS / secondsLeft) - 1) * 100;
@@ -448,7 +461,7 @@ class UstrySeriesHandle implements UstrySeries {
     const market = this.requireMarket();
     this.requireLive('selling PT');
     const out = await market.quoteSellPt(ptIn);
-    if (out.raw <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (out.raw <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.', undefined, 'no_liquidity');
     return { amountIn: this.amount(ptIn, 'PT'), amountOut: out };
   }
 
@@ -461,7 +474,7 @@ class UstrySeriesHandle implements UstrySeries {
       market.quoteBuyYt(yt),
       market.quoteBuyYtFace(yt).catch(() => this.amount(yt, 'YT')),
     ]);
-    if (cost.raw <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (cost.raw <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.', undefined, 'no_liquidity');
     return { amountIn: cost, amountOut: face.raw > 0n ? face : this.amount(yt, 'YT') };
   }
 
@@ -470,7 +483,7 @@ class UstrySeriesHandle implements UstrySeries {
     const market = this.requireMarket();
     this.requireLive('selling YT');
     const out = await market.quoteSellYt(ytIn);
-    if (out.raw <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (out.raw <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.', undefined, 'no_liquidity');
     return { amountIn: this.amount(ytIn, 'YT'), amountOut: out };
   }
 
@@ -487,9 +500,9 @@ class UstrySeriesHandle implements UstrySeries {
 
     // Quote even with an explicit floor, so a floor above the price is refused with an accurate reason.
     const quoted = (await market.quoteBuyPt(amountIn)).raw;
-    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.', undefined, 'no_liquidity');
     if (explicitMin !== undefined && explicitMin > quoted) {
-      throw new SpieldValidationError(`minPtOut is above the ${fromBaseUnits(quoted, this.decimals)} PT the pool gives for that amount right now.`);
+      throw new SpieldValidationError(`minPtOut is above the ${fromBaseUnits(quoted, this.decimals)} PT the pool gives for that amount right now.`, undefined, 'slippage');
     }
     const minOut = explicitMin ?? slippageFloor(await this.executable(market.simulateBuyPt(owner, amountIn), quoted), bps);
     return runSteps(
@@ -509,9 +522,9 @@ class UstrySeriesHandle implements UstrySeries {
 
     // Quote even with an explicit floor: refusing here beats failing after a trustline step.
     const quoted = (await market.quoteSellPt(ptIn)).raw;
-    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.', undefined, 'no_liquidity');
     if (explicitMin !== undefined && explicitMin > quoted) {
-      throw new SpieldValidationError(`minAmountOut is above the ${fromBaseUnits(quoted, this.decimals)} USTRY the pool pays for that PT right now.`);
+      throw new SpieldValidationError(`minAmountOut is above the ${fromBaseUnits(quoted, this.decimals)} USTRY the pool pays for that PT right now.`, undefined, 'slippage');
     }
     const minOut = explicitMin ?? slippageFloor(await this.executable(market.simulateSellPt(owner, ptIn), quoted), bps);
     const steps = await this.payoutSteps(owner, signer, [
@@ -530,7 +543,7 @@ class UstrySeriesHandle implements UstrySeries {
     await this.assertYtEntryOpen(market);
 
     const quoted = (await market.quoteBuyYt(yt)).raw;
-    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.', undefined, 'no_liquidity');
     // The contract pulls `maxAmountIn`, charges the real cost and refunds the rest, so the ceiling
     // has to be affordable. Simulate with a generous ceiling to learn the real cost first.
     const cost = await this.executable(market.simulateBuyYt(owner, yt, slippageCeiling(quoted, 2_000)), quoted);
@@ -540,6 +553,8 @@ class UstrySeriesHandle implements UstrySeries {
     if (balance < max) {
       throw new SpieldValidationError(
         `Buying ${fromBaseUnits(yt, this.decimals)} YT can cost up to ${fromBaseUnits(max, this.decimals)} USTRY (the unused part is refunded) and the wallet holds ${fromBaseUnits(balance, this.decimals)}.`,
+        undefined,
+        'insufficient_balance',
       );
     }
     return runSteps(
@@ -558,9 +573,9 @@ class UstrySeriesHandle implements UstrySeries {
     await this.assertHoldsClaim(owner, 'yt', ytIn);
 
     const quoted = (await market.quoteSellYt(ytIn)).raw;
-    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.', undefined, 'no_liquidity');
     if (explicitMin !== undefined && explicitMin > quoted) {
-      throw new SpieldValidationError(`minAmountOut is above the ${fromBaseUnits(quoted, this.decimals)} USTRY the pool pays for that YT right now.`);
+      throw new SpieldValidationError(`minAmountOut is above the ${fromBaseUnits(quoted, this.decimals)} USTRY the pool pays for that YT right now.`, undefined, 'slippage');
     }
     const minOut = explicitMin ?? slippageFloor(await this.executable(market.simulateSellYt(owner, ytIn), quoted), bps);
     // Selling credits (does not pay) any yield accrued on the YT; claimYield() collects it.
@@ -596,6 +611,8 @@ class UstrySeriesHandle implements UstrySeries {
     if (needsFinalize && !status.finalizable && ptWanted) {
       throw new SpieldValidationError(
         `${this.config.name} cannot be finalized yet: it needs a NAV sample published after expiry, or it finalizes by itself after ${dateOf(cfg.expiry + cfg.grace)}. PT redeems after that.`,
+        undefined,
+        'not_finalized',
       );
     }
 
@@ -606,6 +623,8 @@ class UstrySeriesHandle implements UstrySeries {
         matured
           ? `You hold ${fromBaseUnits(pt, this.decimals)} PT.`
           : `Before maturity PT redeems only together with an equal amount of YT: you hold ${fromBaseUnits(pt, this.decimals)} PT and ${fromBaseUnits(yt, this.decimals)} YT.`,
+        undefined,
+        'insufficient_balance',
       );
     }
     const withReceipts = explicit === undefined && holding.receipt.raw > 0n;
@@ -614,6 +633,8 @@ class UstrySeriesHandle implements UstrySeries {
         matured
           ? 'You hold no PT to redeem.'
           : `Nothing to redeem before maturity: PT redeems only together with an equal amount of YT (you hold ${fromBaseUnits(pt, this.decimals)} PT and ${fromBaseUnits(yt, this.decimals)} YT).`,
+        undefined,
+        'nothing_to_redeem',
       );
     }
 
@@ -649,7 +670,7 @@ class UstrySeriesHandle implements UstrySeries {
     // claim_yield pays what the stored state has folded; a published-but-unfolded NAV adds more.
     const canSync = !status.synced && !state.finalized && holding.yt.raw > 0n;
     if (claimable === 0n && !canSync) {
-      throw new SpieldValidationError('There is no yield to claim yet.');
+      throw new SpieldValidationError('There is no yield to claim yet.', undefined, 'nothing_to_claim');
     }
     const steps: ActionStep[] = [];
     if (canSync) steps.push({ name: 'sync', run: () => this.series.sync({ signer }) });
@@ -672,6 +693,8 @@ class UstrySeriesHandle implements UstrySeries {
     if (balance < needed) {
       throw new SpieldValidationError(
         `Cannot ${what}: spending ${fromBaseUnits(needed, this.decimals)} USTRY needs that much in the wallet, which holds ${fromBaseUnits(balance, this.decimals)}.`,
+        undefined,
+        'insufficient_balance',
       );
     }
   }
@@ -681,6 +704,8 @@ class UstrySeriesHandle implements UstrySeries {
     if (held < needed) {
       throw new SpieldValidationError(
         `The wallet holds ${fromBaseUnits(held, this.decimals)} ${kind.toUpperCase()}, less than the ${fromBaseUnits(needed, this.decimals)} requested.`,
+        undefined,
+        'insufficient_balance',
       );
     }
   }
@@ -692,9 +717,16 @@ class UstrySeriesHandle implements UstrySeries {
     const status = ok(statusR);
     const cfg = ok(cfgR);
     const headroom = cfg && status ? headroomOf(cfg, status.state) : null;
+    const reason = status && (!status.oracleOk || !status.fresh)
+      ? 'nav_stale'
+      : headroom !== null && headroom <= 0n
+        ? 'cap_reached'
+        : 'paused';
     throw new SpieldValidationError(
       (status && entryClosedReason(status, cfg, headroom, this.now())) ??
         'Buying YT is closed right now: the series is not accepting new deposits.',
+      undefined,
+      reason,
     );
   }
 }

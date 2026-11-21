@@ -3,6 +3,7 @@ import { Keypair, StrKey, TransactionBuilder } from '@stellar/stellar-sdk';
 import { STELLAR_NETWORK_PASSPHRASES } from '../config';
 import { SpieldConfigurationError, SpieldSignerError } from '../errors';
 import { errorText } from '../soroban';
+import { walletFailureReason } from '../internal';
 import type { SpieldSigner } from '../signer';
 import { ADAPTERS, networkName, type WalletAdapter, type WalletId } from './adapters';
 
@@ -30,11 +31,16 @@ export type WalletOptions = {
 export interface ConnectedWallet extends SpieldSigner {
   readonly id: WalletId;
   readonly name: string;
-  /** The account address (G...) the wallet connected. */
+  /**
+   * The account address (G...) the wallet has selected. For Freighter it follows account switches
+   * made inside the wallet (it is refreshed on every `getAddress()`, which every SDK read and write
+   * calls, and pushed while `onChange` has subscribers); for the others it is the account chosen at
+   * connect. An action already running stays on the account it started with.
+   */
   readonly address: string;
   /**
-   * Called when the user switches account or network inside the wallet. Freighter reports this;
-   * for other wallets it never fires. Returns an unsubscribe function.
+   * Called once per change of account (or network) inside the wallet. Freighter reports it; other
+   * wallets do not. `network` is '' when the change was noticed without it. Returns an unsubscribe.
    */
   onChange(handler: (change: { address: string; network: string }) => void): () => void;
   /** Forget the wallet so `restoreWallet()` stops reconnecting it. The wallet keeps its own grant. */
@@ -113,7 +119,7 @@ async function assertNetwork(adapter: WalletAdapter, passphrase: string) {
   const expected = networkName(passphrase);
   const actual = await adapter.getNetwork().catch(() => null);
   if (actual && actual.toUpperCase() !== expected.toUpperCase()) {
-    throw new SpieldSignerError(`${adapter.name} is set to ${actual}. Switch it to ${expected} and try again.`);
+    throw new SpieldSignerError(`${adapter.name} is set to ${actual}. Switch it to ${expected} and try again.`, undefined, 'wrong_network');
   }
 }
 
@@ -136,18 +142,65 @@ function assertSignedBy(adapter: WalletAdapter, signedTxXdr: string, address: st
     throw new SpieldSignerError(
       `${adapter.name} returned a signature that is not valid for ${short(address)} on ${networkName(networkPassphrase)}. ` +
         `Check that ${adapter.name} is on ${networkName(networkPassphrase)} with account ${short(address)} selected, then try again.`,
+      undefined,
+      'wrong_account',
     );
   }
 }
 const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 
 function wrap(adapter: WalletAdapter, address: string, passphrase: string): ConnectedWallet {
+  let current = address;
+  let lastNetwork = '';
+  const handlers = new Set<(change: { address: string; network: string }) => void>();
+  let stopWatching: (() => void) | undefined;
+  let refreshing: Promise<void> | undefined;
+  let generation = 0;
+  /** Tell subscribers once per real change; a throwing handler never breaks an SDK call. */
+  const notify = (network: string) => {
+    for (const h of handlers) {
+      try {
+        h({ address: current, network });
+      } catch {
+        // the app's handler failed; the wallet state is still correct
+      }
+    }
+  };
+  /** Adopt what the wallet reports. `network` is '' when the report did not include it. */
+  const adopt = (next: string, network: string) => {
+    if (!next || !StrKey.isValidEd25519PublicKey(next)) return;
+    const accountChanged = next !== current;
+    const networkChanged = !!network && network !== lastNetwork;
+    if (network) lastNetwork = network;
+    if (!accountChanged && !networkChanged) return;
+    if (accountChanged) {
+      current = next;
+      generation += 1; // only an account change makes an in-flight refresh stale
+    }
+    notify(lastNetwork);
+  };
   return {
     id: adapter.id,
     name: adapter.name,
-    address,
+    /** The account the wallet has selected, kept current when the user switches accounts. */
+    get address() {
+      return current;
+    },
     async getAddress() {
-      return address;
+      // Ask wallets that answer silently which account is selected now, so a switch inside the
+      // wallet is followed by every read and write. One request at a time; an answer that arrives
+      // after a newer switch was adopted is ignored.
+      if (adapter.tracksAccount) {
+        refreshing ??= (async () => {
+          const seen = generation;
+          const next = await withTimeout(adapter.restore(), PROBE_TIMEOUT_MS, null);
+          if (next && generation === seen) adopt(next, '');
+        })().finally(() => {
+          refreshing = undefined;
+        });
+        await refreshing;
+      }
+      return current;
     },
     async signTransaction(xdr, opts) {
       const networkPassphrase = opts.networkPassphrase || passphrase;
@@ -156,15 +209,31 @@ function wrap(adapter: WalletAdapter, address: string, passphrase: string): Conn
       try {
         signedTxXdr = await adapter.sign(xdr, opts);
       } catch (err) {
-        throw new SpieldSignerError(`${adapter.name} did not sign the transaction: ${errorText(err, 'it gave no reason')}`, err);
+        throw new SpieldSignerError(`${adapter.name} did not sign the transaction: ${errorText(err, 'it gave no reason')}`, err, walletFailureReason(err));
       }
-      assertSignedBy(adapter, signedTxXdr, opts.address || address, networkPassphrase);
+      assertSignedBy(adapter, signedTxXdr, opts.address || current, networkPassphrase);
       return { signedTxXdr };
     },
     onChange(handler) {
-      return adapter.watch ? adapter.watch(handler) : () => undefined;
+      handlers.add(handler);
+      // Freighter pushes changes; start its watcher only while someone is listening.
+      if (adapter.watch && !stopWatching) {
+        stopWatching = adapter.watch(({ address: next, network }) => adopt(next, network));
+      }
+      return () => {
+        handlers.delete(handler);
+        if (handlers.size === 0) {
+          stopWatching?.();
+          stopWatching = undefined;
+        }
+      };
     },
-    disconnect: () => forget(adapter.id),
+    disconnect: () => {
+      handlers.clear();
+      stopWatching?.();
+      stopWatching = undefined;
+      forget(adapter.id);
+    },
   };
 }
 
@@ -176,11 +245,11 @@ function wrap(adapter: WalletAdapter, address: string, passphrase: string): Conn
 export async function connectWallet(id: WalletId, options: WalletOptions = {}): Promise<ConnectedWallet> {
   const adapter = adapterFor(id);
   if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
-    throw new SpieldConfigurationError('Browser wallets need a browser page. In Node, sign with KeypairSigner.');
+    throw new SpieldConfigurationError('Browser wallets need a browser page. In Node, sign with KeypairSigner.', undefined, 'browser_required');
   }
   const passphrase = options.networkPassphrase ?? STELLAR_NETWORK_PASSPHRASES.TESTNET;
   if (!adapter.webBased && !(await withTimeout(adapter.isInstalled(), PROBE_TIMEOUT_MS, false))) {
-    throw new SpieldSignerError(`${adapter.name} is not installed in this browser. Get it at ${adapter.installUrl}`);
+    throw new SpieldSignerError(`${adapter.name} is not installed in this browser. Get it at ${adapter.installUrl}`, undefined, 'wallet_not_installed');
   }
   let address: string;
   try {
@@ -189,7 +258,7 @@ export async function connectWallet(id: WalletId, options: WalletOptions = {}): 
     throw new SpieldSignerError(`${adapter.name} did not connect: ${errorText(err, 'it gave no reason')}`, err);
   }
   if (!StrKey.isValidEd25519PublicKey(address)) {
-    throw new SpieldSignerError(`${adapter.name} returned "${address}", which is not a Stellar account address.`);
+    throw new SpieldSignerError(`${adapter.name} returned "${address}", which is not a Stellar account address.`, undefined, 'invalid_input');
   }
   await assertNetwork(adapter, passphrase);
   if (options.remember !== false) remember(adapter.id);

@@ -11,7 +11,9 @@ import {
   xdr,
 } from '@stellar/stellar-sdk';
 import { explorerTx, type SpieldNetwork, type SpieldNetworkConfig } from './config';
-import { errorText, signerAddress } from './internal';
+import { errorText, signerAddress, walletFailureReason } from './internal';
+import { PREVIEW_SIGNER } from './series/preview-marker';
+import { blendClassifier, type ContractFailure, type ContractFailureClassifier } from './error-reasons';
 import { SpieldContractError, SpieldRpcError, SpieldSdkError, SpieldSignerError } from './errors';
 import type { SpieldSigner } from './signer';
 import type { TransactionResult } from './types';
@@ -29,6 +31,8 @@ export type SorobanContext = {
   confirmationPollIntervalMs?: number;
   /** Deadline for each RPC call (simulate, submit, account and ledger reads). Defaults to 30 seconds. */
   rpcTimeoutMs?: number;
+  /** Maps a contract failure to an error reason. Defaults to the Blend-stack tables. */
+  classifyError?: ContractFailureClassifier;
 };
 
 /** An RPC that accepts the connection and never answers must not hang a call forever. */
@@ -84,6 +88,7 @@ export class SorobanClient {
         throw new SpieldContractError(
           `${method} response could not be parsed (SDK/protocol version mismatch): ${err.message}`,
           err,
+          'bad_config',
         );
       }
       if (err instanceof SpieldRpcError) throw err;
@@ -91,7 +96,7 @@ export class SorobanClient {
     }
     if (rpc.Api.isSimulationError(sim)) {
       const raw = simulationErrorText(sim);
-      throw new SpieldContractError(this.describeError(raw, method), raw);
+      throw this.contractError(raw, method);
     }
     if (!rpc.Api.isSimulationSuccess(sim) && !(sim as { result?: unknown }).result) {
       throw new SpieldRpcError(`${method}: the RPC at ${this.context.network.rpcUrl} returned an unexpected response.`, sim);
@@ -168,7 +173,8 @@ export class SorobanClient {
     signer = this.context.signer,
   ): Promise<TransactionResult> {
     const walletAddress = await signerAddress(signer);
-    await this.waitForNewLedger(walletAddress);
+    // A preview never submits, so it cannot hit the footprint race the wait prevents.
+    if (!(signer as { [PREVIEW_SIGNER]?: boolean })[PREVIEW_SIGNER]) await this.waitForNewLedger(walletAddress);
     const contract = new Contract(contractId);
     let sourceAccount: Awaited<ReturnType<rpc.Server['getAccount']>>;
     try {
@@ -178,6 +184,7 @@ export class SorobanClient {
       throw new SpieldRpcError(
         `Could not load account ${walletAddress}. It may not be funded yet (on Testnet, use Friendbot).`,
         err,
+        /not found|404/i.test(errorText(err)) ? 'unfunded_account' : 'rpc_unavailable',
       );
     }
     const built = new TransactionBuilder(sourceAccount, {
@@ -197,7 +204,7 @@ export class SorobanClient {
     }
     if (rpc.Api.isSimulationError(sim)) {
       const raw = simulationErrorText(sim);
-      throw new SpieldContractError(this.describeError(raw, method), raw);
+      throw this.contractError(raw, method);
     }
     const prepared = rpc.assembleTransaction(built, sim).build();
     const { signedTxXdr } = await signWith(signer!, prepared.toXDR(), {
@@ -210,21 +217,27 @@ export class SorobanClient {
       if (typeof signedTxXdr !== 'string' || !signedTxXdr) throw new Error('no signed transaction');
       signed = TransactionBuilder.fromXDR(signedTxXdr, this.context.network.networkPassphrase);
     } catch (err) {
-      throw new SpieldSignerError(`The wallet returned something that is not a signed transaction (${errorText(err)}).`, err);
+      throw new SpieldSignerError(`The wallet returned something that is not a signed transaction (${errorText(err)}).`, err, 'wallet_error');
     }
     let sent: Awaited<ReturnType<rpc.Server['sendTransaction']>>;
     try {
       sent = await this.bounded(this.server.sendTransaction(signed), method);
     } catch (err) {
-      if (err instanceof SpieldRpcError) throw err;
-      throw new SpieldRpcError(`Submitting ${method} failed: ${errorText(err)}`, err);
+      // The node may have accepted it before the connection failed, so the outcome is unknown:
+      // resubmitting blindly could run the action twice.
+      throw new SpieldRpcError(
+        `Submitting ${method} failed (${errorText(err)}). It may still have reached the network; check the explorer for tx ${signed.hash().toString('hex')} before trying again.`,
+        err,
+        'unconfirmed',
+      );
     }
     if (sent.status === 'ERROR') {
-      throw new SpieldRpcError(`Submission failed: ${JSON.stringify(sent.errorResult)}`, sent.errorResult);
+      // The network refused it (bad sequence, fee, auth or reserve): resubmitting the same one cannot work.
+      throw new SpieldRpcError(`The network rejected the ${method} transaction: ${errorText(sent.errorResult, 'no reason given')}.`, sent.errorResult, 'submit_failed');
     }
     if (sent.status === 'TRY_AGAIN_LATER') {
       // The RPC did not accept it, so nothing will settle: safe to retry the action.
-      throw new SpieldRpcError(`The RPC is busy and did not accept the ${method} transaction. Nothing was submitted; try again.`, sent);
+      throw new SpieldRpcError(`The RPC is busy and did not accept the ${method} transaction. Nothing was submitted; try again.`, sent, 'rpc_unavailable');
     }
     // PENDING and DUPLICATE both mean the network has the transaction: wait for its result.
 
@@ -255,8 +268,21 @@ export class SorobanClient {
     }
   }
 
+  /** A contract failure with its plain-English message and machine-readable reason. */
+  private contractError(raw: string, method: string, suffix = ''): SpieldContractError {
+    const network = this.context.network as Partial<SpieldNetworkConfig>;
+    const classify = this.context.classifyError ?? blendClassifier(network.contracts as Record<string, string> | undefined);
+    let failure: ContractFailure;
+    try {
+      failure = classify(raw, method);
+    } catch {
+      failure = { reason: 'contract_reverted' };
+    }
+    return new SpieldContractError(`${this.describeError(raw, method)}${suffix}`, raw, failure.reason, failure);
+  }
+
   /** Why a submitted transaction failed, from its diagnostic events, instead of a bare hash. */
-  private describeOnChainFailure(result: { diagnosticEventsXdr?: xdr.DiagnosticEvent[] }, method: string, hash: string): string {
+  private onChainFailure(result: { diagnosticEventsXdr?: xdr.DiagnosticEvent[] }, method: string, hash: string): SpieldContractError {
     const events = result.diagnosticEventsXdr ?? [];
     const messages = events.map((e) => {
       try {
@@ -268,14 +294,18 @@ export class SorobanClient {
     });
     const tail = ` Only the network fee was charged (tx ${hash}).`;
     if (messages.some((m) => /outside of the footprint/.test(m))) {
-      return `${method} failed on chain because the ledger changed between its simulation and its submission (a timing race), so nothing happened.${tail} Run it again.`;
+      return new SpieldContractError(
+        `${method} failed on chain because the ledger changed between its simulation and its submission (a timing race), so nothing happened.${tail} Run it again.`,
+        result,
+        'timing_race',
+      );
     }
     if (messages.some((m) => /exceeded|budget|limit/i.test(m))) {
-      return `${method} failed on chain: it ran out of its resource budget.${tail} Try a smaller amount or run it again.`;
+      return new SpieldContractError(`${method} failed on chain: it ran out of its resource budget.${tail} Try a smaller amount or run it again.`, result);
     }
     const raw = simulationErrorText({ error: 'HostError: transaction failed on chain', events });
-    if (raw.includes('Event log')) return `${this.describeError(raw, method)}${tail}`;
-    return `${method} failed on chain.${tail} See the explorer for details.`;
+    if (raw.includes('Event log')) return this.contractError(raw, method, tail);
+    return new SpieldContractError(`${method} failed on chain.${tail} See the explorer for details.`, result);
   }
 
   /** Every RPC call gets a deadline, so an RPC that accepts the connection and never answers cannot hang a call. */
@@ -284,7 +314,7 @@ export class SorobanClient {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(
-        () => reject(new SpieldRpcError(`${method}: the RPC at ${this.context.network.rpcUrl} did not answer within ${Math.round(ms / 1000)} s.`)),
+        () => reject(new SpieldRpcError(`${method}: the RPC at ${this.context.network.rpcUrl} did not answer within ${Math.round(ms / 1000)} s.`, undefined, 'rpc_timeout')),
         ms,
       );
     });
@@ -314,10 +344,10 @@ export class SorobanClient {
         }
         if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
           if (result.ledger) lastConfirmedLedger.set(account, result.ledger);
-          throw new SpieldContractError(this.describeOnChainFailure(result, method, hash), result);
+          throw this.onChainFailure(result, method, hash);
         }
       } catch (err) {
-        if (err instanceof SpieldSdkError) throw err; // our own verdict (failed on chain), not RPC trouble
+        if (err instanceof SpieldContractError) throw err; // our own verdict (failed on chain), not RPC trouble
         // A transient getTransaction failure must not make an accepted transaction
         // look failed. Keep waiting and surface its diagnostic only if we exhaust
         // the confirmation window.
@@ -331,6 +361,7 @@ export class SorobanClient {
     throw new SpieldRpcError(
       `Timed out waiting ${timeoutMs}ms for transaction confirmation: ${hash}. The transaction was submitted and may still settle; check the explorer before resubmitting.`,
       lastRpcError,
+      'unconfirmed',
     );
   }
 }
@@ -345,7 +376,7 @@ export const signWith = async (
     return await signer.signTransaction(xdrText, opts);
   } catch (err) {
     if (err instanceof SpieldSdkError) throw err;
-    throw new SpieldSignerError(`The wallet did not sign: ${errorText(err, 'it gave no reason')}`, err);
+    throw new SpieldSignerError(`The wallet did not sign: ${errorText(err, 'it gave no reason')}`, err, walletFailureReason(err));
   }
 };
 

@@ -103,6 +103,24 @@ describe('wallets', () => {
     expect(await restoreWallet()).toBeNull();
   });
 
+  it('follows an account switch inside Freighter: address, onChange and signing all use the new account', async () => {
+    const wallet = await connectWallet('freighter');
+    const other = Keypair.random();
+    const seen: string[] = [];
+    wallet.onChange((c) => seen.push(c.address));
+    freighter.getAddress.mockImplementation(async () => ({ address: other.publicKey() }));
+    expect(await wallet.getAddress()).toBe(other.publicKey()); // every SDK read and write calls this
+    expect(wallet.address).toBe(other.publicKey());
+    expect(seen.filter((x) => x === other.publicKey())).toHaveLength(1); // one event per change
+    // Freighter now signs as the new account: the signature check accepts it.
+    freighter.signTransaction.mockImplementationOnce(async (x: string) => ({ signedTxXdr: signAs(x, other) }));
+    const tx = new TransactionBuilder(new Account(other.publicKey(), '1'), { fee: '100', networkPassphrase: TESTNET })
+      .addOperation(Operation.bumpSequence({ bumpTo: '2' })).setTimeout(300).build().toXDR();
+    await expect(wallet.signTransaction(tx, { networkPassphrase: TESTNET, address: other.publicKey() })).resolves.toBeTruthy();
+    freighter.getAddress.mockImplementation(async () => ({ address: ADDRESS }));
+    wallet.disconnect();
+  });
+
   it('disconnect() does not forget a different wallet connected since', async () => {
     g.hanaWallet = { stellar: { getPublicKey: async () => ADDRESS } };
     const first = await connectWallet('freighter');

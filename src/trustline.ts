@@ -48,7 +48,7 @@ export const ensureTrustlines = async (
 ): Promise<TransactionResult | null> => {
   const missing = await missingTrustlines(network, owner, assets);
   if (missing.length === 0) return null;
-  if (!signer) throw new SpieldSignerError('A signer is required to add a trustline.');
+  if (!signer) throw new SpieldSignerError('A signer is required to add a trustline.', undefined, 'no_signer');
   let account: Awaited<ReturnType<Horizon.Server['loadAccount']>>;
   try {
     account = await horizonFor(network).loadAccount(owner);
@@ -58,6 +58,7 @@ export const ensureTrustlines = async (
         ? `Account ${owner} is not funded yet, so it cannot add a trustline (on Testnet, use Friendbot).`
         : `Could not load account ${owner} from Horizon.`,
       err,
+      isNotFound(err) ? 'unfunded_account' : 'rpc_unavailable',
     );
   }
   const builder = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: network.networkPassphrase });
@@ -74,6 +75,6 @@ export const ensureTrustlines = async (
     );
     return { hash: result.hash, status: 'success', explorerUrl: explorerTx(network, result.hash) };
   } catch (cause) {
-    throw new SpieldRpcError('Adding the trustline failed. The account may need more XLM for the reserve.', cause);
+    throw new SpieldRpcError('Adding the trustline failed. The account may need more XLM for the reserve.', cause, 'submit_failed');
   }
 };

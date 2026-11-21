@@ -51,7 +51,7 @@ let openPicker: Promise<ConnectedWallet | null> | undefined;
 export function pickWallet(options: PickWalletOptions = {}): Promise<ConnectedWallet | null> {
   const doc = (globalThis as { document?: Document }).document;
   if (!doc?.body) {
-    return Promise.reject(new SpieldConfigurationError('pickWallet() needs a browser page. Use connectWallet(id) elsewhere.'));
+    return Promise.reject(new SpieldConfigurationError('pickWallet() needs a browser page. Use connectWallet(id) elsewhere.', undefined, 'browser_required'));
   }
   // One dialog at a time: a second call while it is open gets the same answer.
   openPicker ??= showPicker(doc, options).finally(() => {

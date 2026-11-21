@@ -1,6 +1,7 @@
 import { SpieldPartialActionError, SpieldSdkError } from '../errors';
 import type { TransactionResult } from '../types';
 import type { ActionResult, ProgressCallback } from './types';
+import { PLAN, type PlanAware } from './preview';
 
 /** One signature in a multi-step action. Return `null` to skip (e.g. a trustline already present). */
 export type ActionStep = { name: string; run: () => Promise<TransactionResult | null> };
@@ -11,6 +12,7 @@ export type ActionStep = { name: string; run: () => Promise<TransactionResult | 
  * says which earlier steps already confirmed, so nothing is silently half-done.
  */
 export const runSteps = async (steps: ActionStep[], onProgress?: ProgressCallback): Promise<ActionResult> => {
+  (onProgress as PlanAware | undefined)?.[PLAN]?.(steps.map((s) => s.name)); // preview() reads the plan
   const done: TransactionResult[] = [];
   for (let i = 0; i < steps.length; i++) {
     onProgress?.(steps[i].name, i + 1, steps.length);
@@ -30,7 +32,7 @@ export const runSteps = async (steps: ActionStep[], onProgress?: ProgressCallbac
     }
   }
   const last = done.at(-1);
-  if (!last) throw new SpieldSdkError('The action produced no transaction.', 'empty_action');
+  if (!last) throw new SpieldSdkError('The action produced no transaction.', 'empty_action', undefined, 'nothing_to_redeem');
   return { ...last, steps: done };
 };
 

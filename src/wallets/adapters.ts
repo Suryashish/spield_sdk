@@ -23,6 +23,11 @@ export type WalletAdapter = {
   connect(): Promise<string>;
   /** The already-authorized address without a prompt, or null. */
   restore(): Promise<string | null>;
+  /**
+   * True when `restore()` reliably returns the account the wallet has selected right now, without a
+   * prompt, so a connected wallet can follow account switches. Freighter does.
+   */
+  tracksAccount?: boolean;
   /** The wallet's network name (`TESTNET`, `PUBLIC`) when it can report one. */
   getNetwork(): Promise<string | null>;
   /** Returns the signed XDR. Throws when the user rejects or the wallet fails. */
@@ -103,6 +108,7 @@ const freighterAdapter: WalletAdapter = {
   name: 'Freighter',
   installUrl: 'https://www.freighter.app/',
   webBased: false,
+  tracksAccount: true,
   async isInstalled() {
     try {
       const { isConnected, error } = await (await freighter()).isConnected();

@@ -54,6 +54,12 @@ for (const [kind, root, advanced, wallets] of builds) {
 
   const client = new root.SpieldClient({ registry: false }); // offline: the hosted list has its own unit tests
   if (client.network.key !== 'testnet') fail('default network is not testnet');
+  for (const m of ['getAllInfo', 'redeemMatured', 'getPortfolio', 'loadSeries']) {
+    if (typeof client[m] !== 'function') fail(`client.${m} is missing`);
+  }
+  const reasoned = new root.SpieldRpcError('x', undefined, 'rpc_timeout');
+  if (reasoned.reason !== 'rpc_timeout' || reasoned.retryable !== true) fail('error reason / retryable are not wired');
+  if (new root.SpieldValidationError('x').reason !== 'invalid_input') fail('default error reason is missing');
   if ((await client.loadSeries()).state !== 'disabled') fail('loadSeries() with registry: false must report disabled');
   if (!/^https:\/\//.test(advanced.TESTNET_REGISTRY_URL)) fail('TESTNET_REGISTRY_URL must be https');
   const listed = client.listSeries();
@@ -63,6 +69,7 @@ for (const [kind, root, advanced, wallets] of builds) {
     for (const verb of SERIES_VERBS) if (typeof handle[verb] !== 'function') fail(`${summary.id} lacks ${verb}()`);
     if (handle.source === 'blend' && typeof handle.fixedRate?.deposit !== 'function') fail(`${summary.id} lacks fixedRate`);
     if (handle.source === 'ustry' && typeof handle.getNav !== 'function') fail(`${summary.id} lacks getNav()`);
+    if (typeof handle.preview !== 'function') fail(`${summary.id} lacks preview()`);
   }
   let threw = false;
   try { client.series('no-such-series'); } catch (e) { threw = e instanceof root.SpieldConfigurationError; }

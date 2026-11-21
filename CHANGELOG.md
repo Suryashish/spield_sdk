@@ -39,6 +39,31 @@ anyone using the 0.4 client namespaces.
 
 ### Added
 
+- **A machine-readable `reason` on every error** (`insufficient_balance`, `no_liquidity`, `slippage`,
+  `series_matured`, `nav_stale`, `wallet_rejected`, `wrong_network`, `timing_race` and more; the full
+  list is in the README), so an app can choose what to show without reading the message. Contract
+  reverts are classified by the contract that raised them, and `SpieldContractError` carries
+  `contractCode` and `contract`. `retryable` says when running the same action again may succeed
+  (never for `unconfirmed`, a submission whose outcome is unknown, or `submit_failed`, which the
+  network refused), and `SpieldPartialActionError.failedReason` gives the failed step's reason. A
+  user declining in the wallet (`wallet_rejected`) is told apart from a wallet failure (`wallet_error`).
+- **Actions stay on the account they started with.** Every check an action makes is for one account,
+  so all its signatures are pinned to it: a mid-action switch inside the wallet fails with
+  `wrong_account` instead of a later step running for the other account.
+- **`series.preview(action, input)`**: a dry run of any action (every check plus the simulation of
+  its first transaction, stopping before a signature) that returns `{ ok, steps, signatures,
+  simulated, reason?, message? }`. Pass `{ owner }` to preview for any address without a signer.
+- **`client.getAllInfo(filter?)`**: every series' info in one parallel call, with failures in `errors`.
+- **`client.redeemMatured()`**: settles everything matured for a wallet (redeem PT, claim yield,
+  redeem vault receipts), one transaction at a time, reporting each attempt with its reason. It stops
+  early (`stoppedBy`) when the wallet itself is the problem, instead of asking again for every item.
+- **A USTRY lifecycle test** (`test/e2e/testnet/ustry-lifecycle.test.ts`) that drives a short-lived
+  Testnet fixture series through every trade, receipts, yield, a pause, a full cap, a missing market,
+  maturity, finalization and settlement.
+- **Connected wallets follow account switches** (Freighter): `wallet.address` and `getAddress()`
+  return the account selected in the wallet now, and `onChange` fires once per change. An action
+  already running stays pinned to the account it started with, so a mid-action switch fails with
+  `wrong_account` instead of running a later step for the other account.
 - **`@spield/sdk/wallets`: let users pick their own wallet.** `pickWallet()` shows a small picker
   dialog; `connectWallet(id)`, `restoreWallet()` and `listWallets()` are the headless parts. Supports
   Freighter, xBull, LOBSTR, Albedo, Rabet and Hana (ported from the Spield dApp's wallet layer). The

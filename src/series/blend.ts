@@ -1,4 +1,5 @@
-import { ownerOrSigner, signerAddress } from '../internal';
+import { dispatchPreview, previewAction } from './preview';
+import { ownerOrSigner, pinSigner, signerAddress } from '../internal';
 import { assertNonNegativeAmount, assertPositiveAmount, tokenAmount } from '../amount';
 import { blendDeployment, type BlendSeriesConfig } from '../config';
 import { SpieldRpcError, SpieldSignerError, SpieldValidationError } from '../errors';
@@ -123,7 +124,7 @@ export const createBlendSeries = (
   const requireSigner = async (override?: SpieldSigner): Promise<{ signer: SpieldSigner; owner: string }> => {
     const signer = override ?? ctx.signer;
     const owner = await signerAddress(signer);
-    return { signer: signer!, owner };
+    return { signer: pinSigner(signer!, owner), owner };
   };
 
   const slippageOf = (opts: { slippageBps?: number }) =>
@@ -133,6 +134,8 @@ export const createBlendSeries = (
     if (isExpired()) {
       throw new SpieldValidationError(
         `${config.name} matured on ${dateOf(config.expiry)}, so you can no longer ${doing}. Use redeem() to turn PT back into USDC and claimYield() to collect any yield.`,
+        undefined,
+        'series_matured',
       );
     }
   };
@@ -328,6 +331,8 @@ export const createBlendSeries = (
       : '';
     throw new SpieldValidationError(
       `Cannot ${what}: it needs ${usdc(needed).formatted} USDC and the wallet holds ${usdc(held).formatted}.${which}`,
+      undefined,
+      'insufficient_balance',
     );
   };
 
@@ -336,9 +341,17 @@ export const createBlendSeries = (
    * no liquidity, deposit cap), so a two-step action never signs its first step for nothing.
    */
   const assertAllowed = async (action: keyof SeriesActions, what: string) => {
-    const info = toInfo(await loadSnapshot());
+    const snap = await loadSnapshot();
+    const info = toInfo(snap);
     if (!info.actions[action]) {
-      throw new SpieldValidationError(`Cannot ${what} right now. ${info.warnings.join(' ') || 'The market is not accepting it.'}`);
+      const reason = isExpired()
+        ? 'series_matured'
+        : capReached(snap)
+          ? 'cap_reached'
+          : !hasLiquidity(snap)
+            ? (snap.failures.length ? 'rpc_unavailable' : 'no_liquidity') // unreadable is not the same as empty
+            : 'paused';
+      throw new SpieldValidationError(`Cannot ${what} right now. ${info.warnings.join(' ') || 'The market is not accepting it.'}`, undefined, reason);
     }
   };
 
@@ -348,6 +361,8 @@ export const createBlendSeries = (
     if (held < needed) {
       throw new SpieldValidationError(
         `The wallet holds ${usdc(held).formatted} ${token}, less than the ${usdc(needed).formatted} ${token} to sell.`,
+        undefined,
+        'insufficient_balance',
       );
     }
   };
@@ -357,6 +372,8 @@ export const createBlendSeries = (
   const noQuote = (what: string) =>
     new SpieldValidationError(
       `The market cannot fill ${what} right now: there is no liquidity at that size. Try a smaller amount.`,
+      undefined,
+      'no_liquidity',
     );
 
   const fixedApy = (amountIn: bigint, ptOut: bigint): number => {
@@ -431,6 +448,8 @@ export const createBlendSeries = (
         room === 0n
           ? 'The deposit cap is reached, so new deposits are closed until room frees up.'
           : `The deposit cap leaves room for ${usdc(room).formatted} USDC; reduce the amount.`,
+        undefined,
+        'cap_reached',
       );
     }
   };
@@ -444,6 +463,11 @@ export const createBlendSeries = (
   // ---------------------------------------------------------------- the handle
 
   const series: BlendSeries = {
+    async preview(action, input, options = {}) {
+      return previewAction(() => ownerOrSigner(options.owner, ctx.signer), (signer, onProgress) =>
+        dispatchPreview(series as unknown as Record<string, unknown>, action, input, signer, onProgress));
+    },
+
     // Live getters, so a cached handle never reports a stale status or day count.
     get id() { return config.id; },
     get name() { return config.name; },
@@ -575,6 +599,8 @@ export const createBlendSeries = (
       if (minPtOut !== undefined && minPtOut > quote.ptOut.raw) {
         throw new SpieldValidationError(
           `minPtOut is above the ${quote.ptOut.formatted} PT the pool pays for that amount right now.`,
+          undefined,
+          'slippage',
         );
       }
       const needsTrustline = (await trustlines.missing(owner, [config.ptAsset])).length > 0;
@@ -600,6 +626,8 @@ export const createBlendSeries = (
         if (minUsdcOut > quote.amountOut.raw) {
           throw new SpieldValidationError(
             `minAmountOut is above the ${quote.amountOut.formatted} USDC the market pays for that PT right now.`,
+            undefined,
+            'slippage',
           );
         }
       }
@@ -634,6 +662,8 @@ export const createBlendSeries = (
         const cost = (await router.quoteBuyYt({ ytOut: yt })).raw;
         throw new SpieldValidationError(
           `maxAmountIn is below the current price of ${usdc(cost).formatted} USDC for that much YT.`,
+          undefined,
+          'slippage',
         );
       }
 
@@ -658,6 +688,8 @@ export const createBlendSeries = (
           if (maxSrIn < srQuote.output.raw) {
             throw new SpieldValidationError(
               'The wrapped amount no longer covers the YT price (the rate moved). Run the purchase again.',
+              undefined,
+              'slippage',
             );
           }
           return market.buyYt({ ytOut: yt, maxSrIn, signer });
@@ -691,6 +723,8 @@ export const createBlendSeries = (
       if (minOut !== undefined && minSrOut > srQuote.output.raw) {
         throw new SpieldValidationError(
           `minAmountOut is above what the market currently pays (about ${usdc(sr.srToUnderlying(srQuote.output.raw, rate)).formatted} USDC).`,
+          undefined,
+          'slippage',
         );
       }
 
@@ -708,7 +742,7 @@ export const createBlendSeries = (
             name: 'unwrap',
             run: async () => {
               const proceeds = (await balanceOf(contracts.sr, owner)) - before;
-              if (proceeds <= 0n) throw new SpieldValidationError('The YT sale completed but produced no SR to unwrap.');
+              if (proceeds <= 0n) throw new SpieldValidationError('The YT sale completed but produced no SR to unwrap.', undefined, 'nothing_to_redeem');
               const expected = (await sr.previewRedeem({ shares: proceeds })).raw;
               const floor = minOut ?? expected - expected * BigInt(slippageBps) / BPS;
               return sr.redeem({ shares: proceeds, minUnderlyingOut: floor, signer });
@@ -745,12 +779,16 @@ export const createBlendSeries = (
           expired
             ? 'Nothing to redeem: this wallet holds no PT.'
             : 'Nothing to redeem yet: before maturity PT redeems only together with an equal amount of YT. Sell PT on the market or wait until maturity.',
+          undefined,
+          'nothing_to_redeem',
         );
       }
       const amount = explicit ?? max;
       if (amount > max) {
         throw new SpieldValidationError(
           `You can redeem at most ${tokenAmount(max, 'PT', decimals).formatted} PT right now${expired ? '' : ' (limited by your PT and YT balances)'}.`,
+          undefined,
+          'insufficient_balance',
         );
       }
       const steps: ActionStep[] = [];
@@ -773,7 +811,7 @@ export const createBlendSeries = (
       const slippageBps = slippageOf(input);
       const { signer, owner } = await requireSigner(input.signer);
       const quoted = (await router.quoteClaimYield({ owner })).raw;
-      if (quoted <= 0n) throw new SpieldValidationError('There is no yield to claim yet.');
+      if (quoted <= 0n) throw new SpieldValidationError('There is no yield to claim yet.', undefined, 'nothing_to_claim');
       return runSteps(
         [{ name: 'claim', run: () => router.claimYield({ slippageBps, signer }) }],
         input.onProgress,
@@ -795,15 +833,19 @@ export const createBlendSeries = (
         await assertUsdc(owner, amount, 'open a fixed-rate receipt');
 
         const [snap, quote] = await Promise.all([loadSnapshot(), vault.quoteFixedRate({ amount })]);
-        if (snap.vaultPaused) throw new SpieldValidationError('The fixed-rate vault is paused.');
+        if (snap.vaultPaused) throw new SpieldValidationError('The fixed-rate vault is paused.', undefined, 'paused');
         if (vaultLossRecognized(snap)) {
           throw new SpieldValidationError(
             'The fixed-rate vault recognized a venue loss, so new deposits are closed. Existing receipts redeem under a pro-rata haircut.',
+            undefined,
+            'vault_unavailable',
           );
         }
         if (venueBelowHighWater(snap)) {
           throw new SpieldValidationError(
             'The Blend position is below its high-water rate, so new fixed-rate deposits are refused until it recovers.',
+            undefined,
+            'vault_unavailable',
           );
         }
         if (capReached(snap) || (snap.cap !== undefined && snap.cap > 0n && snap.headroom !== undefined && amount > snap.headroom)) {
@@ -811,12 +853,16 @@ export const createBlendSeries = (
             snap.headroom === 0n
               ? 'The deposit cap is reached, so new deposits are closed until room frees up.'
               : `The deposit cap leaves room for ${usdc(snap.headroom ?? 0n).formatted} USDC; reduce the amount.`,
+            undefined,
+            'cap_reached',
           );
         }
         const coupon = quote.coupon.raw;
         if (snap.couponCapacity !== undefined && coupon > snap.couponCapacity) {
           throw new SpieldValidationError(
             `The fixed-rate vault can back about ${usdc(snap.couponCapacity).formatted} USDC of coupon right now, and this deposit needs ${quote.coupon.formatted}. Try a smaller amount.`,
+            undefined,
+            'vault_unavailable',
           );
         }
         return runSteps([{ name: 'deposit', run: () => vault.deposit({ amount, signer }) }], input.onProgress);
@@ -833,12 +879,14 @@ export const createBlendSeries = (
         }
         const { signer, owner } = await requireSigner(input.signer);
         const receipt = await vault.getReceipt({ receiptId: input.receiptId });
-        if (!receipt) throw new SpieldValidationError(`Receipt ${input.receiptId} does not exist in this series.`);
+        if (!receipt) throw new SpieldValidationError(`Receipt ${input.receiptId} does not exist in this series.`, undefined, 'nothing_to_redeem');
         if (receipt.owner !== owner) throw new SpieldValidationError(`Receipt ${input.receiptId} belongs to another wallet.`);
-        if (!receipt.open) throw new SpieldValidationError(`Receipt ${input.receiptId} is already fully redeemed.`);
+        if (!receipt.open) throw new SpieldValidationError(`Receipt ${input.receiptId} is already fully redeemed.`, undefined, 'nothing_to_redeem');
         if (now() < receipt.maturity) {
           throw new SpieldValidationError(
             `Receipt ${input.receiptId} matures on ${dateOf(receipt.maturity)} and cannot be redeemed before then.`,
+            undefined,
+            'nothing_to_redeem',
           );
         }
         return runSteps(

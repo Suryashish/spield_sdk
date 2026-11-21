@@ -124,6 +124,8 @@ buying YT is a leveraged bet that rates go up. Each series has a market where PT
 | `blendSeries(id?)` / `ustrySeries(id?)` | The same, typed to one source (no narrowing needed); without an id, the newest live series of that source |
 | `getPortfolio({ owner?, series? })` | Every non-empty position across all series (or the ids you pass), live and matured |
 | `loadSeries({ refresh? })` | Adds series launched after this SDK version, from Spield's signed hosted list. Starts on its own; await it at startup |
+| `getAllInfo({ source?, status? })` | `getInfo()` for every series in one call, read in parallel: `{ series, errors }` |
+| `redeemMatured({ signer?, onProgress? })` | Settle everything matured for a wallet in one call: redeem PT, claim yield, redeem vault receipts. Reports each attempt; one failing item does not stop the rest, but a wallet problem stops the run (`stoppedBy`) |
 
 ### Every series (Blend and USTRY)
 
@@ -141,6 +143,7 @@ amounts are token units (on USTRY, one PT or YT is $1 of USD face).
 | Get the asset back | `getPosition().redeemable` | `redeem({ pt? })` (with no `pt`: everything, including loose SR or USTRY receipts) |
 | Collect accrued yield | `getPosition().claimableYield` | `claimYield()` |
 | Set up trustlines ahead of time | | `ensureTrustlines()` |
+| Will it work, and how many signatures? | | `preview(action, input)` (nothing is signed or sent) |
 | Static facts (id, asset, maturity, status), no network call | | `summary()` |
 
 Trades accept `slippageBps` (default `100`, 1%) and explicit bounds (`minPtOut`, `minAmountOut`,
@@ -225,6 +228,20 @@ action needs: `trustline`, `wrap`, `buy`, `sell`, `unwrap`, `finalize`, `redeem`
 **Check `actions` before showing a button.** `getInfo().actions` says what works right now (series
 matured, pool empty, deposit cap reached, NAV stale, vault out of capacity) and `warnings` says why.
 
+**Preview an action for this wallet.** `actions` is about the series; `preview()` also checks the
+wallet (balance, holdings, trustlines) and simulates the transaction, stopping where a wallet would
+be asked to sign. Nothing is signed or sent:
+
+```ts
+const p = await series.preview('buyPt', { amount: '1' });
+// { ok: true, steps: ['trustline', 'buy'], signatures: 2, simulated: false }
+// { ok: false, reason: 'insufficient_balance', message: 'Cannot buy PT: it needs 1 USDC and ...' }
+```
+
+Every action can be previewed (`buyPt`, `sellPt`, `buyYt`, `sellYt`, `redeem`, `claimYield`, and on
+Blend `fixedRate.deposit` and `fixedRate.redeem`). Pass `{ owner }` to preview for any address
+without a signer.
+
 ## Wallets and signers
 
 In a browser, let users connect the wallet they already have, from `@spield/sdk/wallets`:
@@ -237,7 +254,8 @@ In a browser, let users connect the wallet they already have, from `@spield/sdk/
 | `listWallets()` | Every supported wallet and whether this browser has it, to build your own picker |
 
 The connected wallet is a signer (`new SpieldClient({ signer: wallet })`) with `id`, `name`,
-`address`, `onChange(fn)` for account switches and `disconnect()`. Connecting refuses a wallet set to
+`address` (for Freighter it follows account switches made inside the wallet),
+`onChange(fn)` for account switches and `disconnect()`. Connecting refuses a wallet set to
 the wrong network, and every signature is checked against the connected account and network before
 it is submitted, each with a message saying what to fix. See
 [USAGE.md](./USAGE.md#setup-and-signers).
@@ -254,6 +272,48 @@ Anything with `getAddress()` and `signTransaction(xdr, { networkPassphrase, addr
 
 ## Errors
 
+Every error has a plain-English `message` for people and a `reason` for code, so an app can show
+"Add funds" or "Try a smaller amount" without reading the message:
+
+```ts
+try {
+  await series.buyPt({ amount });
+} catch (e) {
+  if (!(e instanceof SpieldSdkError)) throw e;
+  switch (e.reason) {
+    case 'insufficient_balance': return showAddFunds();
+    case 'no_liquidity': return showTryASmallerAmount();
+    case 'wallet_rejected': return;                    // the user cancelled: stay quiet
+    default: if (e.retryable) return retryLater(); showError(e.message);
+  }
+}
+```
+
+| `reason` | Meaning |
+|---|---|
+| `invalid_input` | A malformed amount, address, slippage or argument |
+| `insufficient_balance` | The wallet lacks the asset, PT or YT the action spends |
+| `nothing_to_redeem` / `nothing_to_claim` | No PT (or pair, or receipt) to redeem; no yield accrued |
+| `no_liquidity` | The pool cannot fill that size |
+| `slippage` | A minimum above the current price, or the price moved past the limit |
+| `series_matured` | Trading is closed: redeem and claim instead |
+| `cap_reached` / `paused` | The deposit cap is full; a contract is paused or not accepting this now |
+| `nav_stale` / `not_finalized` | USTRY: the NAV is too old to mint; matured but not yet finalized |
+| `vault_unavailable` | The fixed-rate vault is not taking deposits (loss, rate guard, capacity) |
+| `no_signer` / `wallet_rejected` / `wallet_error` | No signer configured; the user declined in the wallet; the wallet failed (locked, unavailable, unusable response) |
+| `wallet_not_installed` / `wrong_network` / `wrong_account` | The chosen wallet is missing, on another network, or signed as another account |
+| `trustline_missing` / `unfunded_account` | A needed trustline is missing; the account does not exist on chain yet |
+| `browser_required` | A browser-only call ran without a page |
+| `rpc_unavailable` / `rpc_timeout` | The RPC failed or did not answer (retryable) |
+| `unconfirmed` | Submitted, but the outcome is unknown: check the explorer before resubmitting (not retryable) |
+| `submit_failed` | The network rejected the transaction (sequence, fee, reserve or auth) |
+| `timing_race` | The ledger changed between simulation and submission: run it again (retryable) |
+| `contract_reverted` | Any other contract failure (see `contractCode`) |
+| `unknown_series` / `bad_config` | No series with that id; invalid client, network or series setup |
+| `partial_action` | A multi-step action stopped after an earlier step confirmed (`failedReason` says why) |
+
+`e.retryable` is true when running the same action again may succeed. A `SpieldContractError` also
+carries the contract's own number (`contractCode`, 107 for `Error(Contract, #107)`) and `contract`.
 Contract reverts are translated to plain English per contract, so `Error(Contract, #107)` arrives as
 *"The deposit would exceed the SR deposit cap. Check the remaining headroom."*
 
@@ -266,7 +326,7 @@ Contract reverts are translated to plain English per contract, so `Error(Contrac
 | `SpieldConfigurationError` | Unknown series id, bad client options |
 | `SpieldPartialActionError` | A multi-step action stopped after an earlier step confirmed |
 
-All extend `SpieldSdkError` and carry a `code` and the original `cause`. Confirmation waits up to two
+All extend `SpieldSdkError` and carry a `reason`, a `code` (the class) and the original `cause`. Confirmation waits up to two
 minutes by default (`confirmationTimeoutMs`). Addresses are checked before any request: an invalid
 owner is a `SpieldValidationError`, and a wallet that fails to give its address or returns something
 that is not a signed transaction is a `SpieldSignerError`.

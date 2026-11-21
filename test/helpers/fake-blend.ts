@@ -1,4 +1,4 @@
-import { scValToNative, type xdr } from '@stellar/stellar-sdk';
+import { Account, Asset, Contract, Networks, Operation, TransactionBuilder, scValToNative, type xdr } from '@stellar/stellar-sdk';
 import { vi } from 'vitest';
 import { createBlendSeries } from '../../src/series/blend';
 import type { SeriesContext } from '../../src/series/context';
@@ -9,6 +9,17 @@ import { testSigner } from './fake-soroban';
 import { blend3 } from './series';
 
 export const OWNER = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4UBSPIEWCEIC2HFSBVVI';
+
+/** What a real write hands its signer: a contract call (Soroban) or, for a trustline, a classic tx. */
+const unsignedTx = (contractCall: boolean) => {
+  const builder = new TransactionBuilder(new Account(OWNER, '1'), { fee: '100', networkPassphrase: Networks.TESTNET });
+  builder.addOperation(contractCall
+    ? new Contract(blend3.contracts.market).call('noop')
+    : Operation.changeTrust({ asset: new Asset(blend3.ptAsset.code, blend3.ptAsset.issuer) }));
+  return builder.setTimeout(300).build().toXDR();
+};
+const sign = (signer: SpieldSigner | undefined, contractCall: boolean) =>
+  signer?.signTransaction(unsignedTx(contractCall), { networkPassphrase: Networks.TESTNET, address: OWNER });
 export const NOW = 1_790_000_000; // a fixed "now", well before blend-3's expiry
 export const HASH = (c: string) => c.repeat(64);
 
@@ -64,7 +75,12 @@ export class ScriptedSoroban {
     return this.simulations[`${this.roleOf(contract)}.${method}`] ?? null;
   }
 
-  async write(contract: string, method: string, args: xdr.ScVal[] = [], _signer?: SpieldSigner): Promise<TransactionResult> {
+  /** The account each write's signer reported, i.e. the account the transaction was built for. */
+  signerAddresses: string[] = [];
+
+  async write(contract: string, method: string, args: xdr.ScVal[] = [], signer?: SpieldSigner): Promise<TransactionResult> {
+    if (signer) this.signerAddresses.push(await signer.getAddress()); // the real client builds for this account
+    await sign(signer, true); // like the real client: simulate, then ask the signer, then submit
     const role = this.roleOf(contract);
     const native = args.map((a) => scValToNative(a));
     this.writes.push({ role, method, args: native });
@@ -142,7 +158,8 @@ export const makeSeries = (
   const config = opts.config ?? blend3;
   const soroban = new ScriptedSoroban(config, opts.scenario ?? healthy());
   const state = { needsTrustline: opts.needsTrustline ?? false, now: opts.now ?? NOW };
-  const ensure = vi.fn(async (): Promise<TransactionResult> => {
+  const ensure = vi.fn(async (_owner?: string, _assets?: unknown, signer?: SpieldSigner): Promise<TransactionResult> => {
+    await sign(signer, false);
     soroban.log.push('trustline');
     state.needsTrustline = false;
     return { hash: HASH('f'), status: 'success', explorerUrl: 'https://example.test/tx/trustline' };

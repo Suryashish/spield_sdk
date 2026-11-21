@@ -10,7 +10,9 @@ shows them in use. Everything here runs against Stellar Testnet.
 - [Exit early](#exit-early)
 - [Go long yield](#go-long-yield)
 - [Redeem and claim at maturity](#redeem-and-claim-at-maturity)
+- [Preview before acting](#preview-before-acting)
 - [Portfolio](#portfolio)
+- [Bots: every series at once](#bots-every-series-at-once)
 - [Errors](#errors)
 - [Amounts](#amounts)
 - [Custom deployments](#custom-deployments)
@@ -73,8 +75,12 @@ const wallet = await connectWallet('xbull');
 - **Remembering.** The chosen wallet's id is kept in `localStorage`, so `restoreWallet()` works
   after a reload. `{ remember: false }` skips that; `wallet.disconnect()` forgets it. Albedo, LOBSTR
   and Rabet always ask again, so they never restore; xBull restores only on its older builds.
-- **Account switches.** `wallet.onChange(({ address, network }) => ...)` fires when the user switches
-  account or network in Freighter. Other wallets do not report it.
+- **Account switches.** For Freighter, `wallet.address` follows the account selected in the wallet:
+  it is refreshed on every `getAddress()`, which every SDK read and write calls, so a switch is
+  picked up without reconnecting, and `wallet.onChange(({ address, network }) => ...)` fires once per
+  change (account or network). An action that is already running stays on the account it started
+  with: if the user switches mid-action, its next signature fails with `wrong_account` rather than
+  running for the other account. Other wallets keep the account chosen at connect.
 - **Errors** are `SpieldSignerError` with the wallet's own reason (not installed, declined, locked,
   wrong network), whatever shape the wallet reports it in.
 - **Closing the picker always works**, even while a wallet's popup is open; a connection that
@@ -436,6 +442,36 @@ so a stale feed does not block them.
 On USTRY, `claimYield()` may first run a `sync` step that folds published NAV into the series, so
 the claim includes it.
 
+## Preview before acting
+
+`getInfo().actions` says what the series allows. `preview()` answers the question a button needs:
+will this action work for this wallet, and how many signatures will it take? It runs every check the
+action makes (inputs, balances, holdings, series state, quotes) and the network simulation of its
+first transaction, then stops where a wallet would be asked to sign. Nothing is signed or sent.
+
+```ts
+const p = await series.preview('buyPt', { amount: '2' });
+if (p.ok) {
+  button.label = p.signatures > 1 ? `Buy PT (${p.signatures} signatures)` : 'Buy PT';
+} else {
+  button.disabled = true;
+  button.title = p.message;            // the exact message the action would throw
+  if (p.reason === 'insufficient_balance') showAddFunds();
+}
+```
+
+The result is `{ ok, steps, signatures, simulated, reason?, message?, error? }`. `signatures` is the
+most the action will ask for; a step can turn out to be unnecessary (a trustline added meanwhile,
+nothing left to claim after a USTRY sync) and be skipped. `steps` lists the
+signatures in order (`['trustline', 'buy']`, `['wrap', 'buy']`). `simulated` is true when the first
+transaction is a contract call that passed simulation; it is false when the first step is a
+trustline, because the contract call depends on it and cannot be simulated yet.
+
+Every action can be previewed: `buyPt`, `sellPt`, `buyYt`, `sellYt`, `redeem`, `claimYield`, and on
+Blend series `fixedRate.deposit` and `fixedRate.redeem`. The input is the action's own (without
+`signer` or `onProgress`). Pass `{ owner: 'G...' }` as the third argument to preview for any
+address, without a signer.
+
 ## Portfolio
 
 `getPortfolio()` reads every series, live and matured, and returns only those where the wallet
@@ -451,37 +487,73 @@ for (const p of portfolio.positions) {
 
 portfolio.totals.USDC?.formatted;      // per asset: USDC and USTRY are never added together
 portfolio.totals.USTRY?.formatted;
-portfolio.errors;                      // [{ seriesId, message }] for a series that could not be read
+portfolio.errors;                      // [{ seriesId, message, reason }] for a series that could not be read
 ```
 
 A series that fails to read goes into `errors` and does not hide the rest, so show both.
 
-To clear out everything that has matured. Each call is its own transaction, so one that cannot run
-yet (a USTRY series still waiting to finalize, a vault receipt that needs another leg) should not
-stop the rest:
+To clear out everything that has matured, use `redeemMatured()` (next section).
+
+## Bots: every series at once
+
+**All market data in one call.** `getAllInfo()` runs `getInfo()` for every series (or those matching
+a filter) in parallel. A series that cannot be read goes into `errors`; the rest are still valid.
 
 ```ts
-for (const p of portfolio.positions) {
-  const s = spield.series(p.seriesId);
-  if (s.status !== 'matured') continue;
-  const attempts: [string, () => Promise<unknown>][] = [];
-  if (p.redeemable.raw > 0n) attempts.push(['redeem', () => s.redeem()]);
-  if (p.claimableYield.raw > 0n) attempts.push(['claim', () => s.claimYield()]);
-  if (s.source === 'blend') {
-    for (const r of p.fixedRateReceipts.filter((r) => r.redeemable)) {
-      attempts.push([`receipt ${r.receiptId}`, () => s.fixedRate.redeem({ receiptId: r.receiptId })]);
-    }
-  }
-  for (const [label, run] of attempts) {
-    try { await run(); } catch (error) { console.warn(p.seriesId, label, (error as Error).message); }
-  }
+const { series, errors } = await spield.getAllInfo({ status: 'live' });
+const best = series
+  .filter((s) => s.actions.buyPt && s.impliedApyPct !== null)
+  .sort((a, b) => b.impliedApyPct! - a.impliedApyPct!)[0];
+```
+
+USDC and USTRY rates are not directly comparable: USTRY PT is USD face, so its APY is in dollars.
+
+**Settle everything matured in one call.** `redeemMatured()` goes through every matured series for
+the signer's wallet: it redeems PT (on USTRY, finalizing first and withdrawing unsplit receipts),
+claims accrued yield, and redeems matured fixed-rate vault receipts. It runs one transaction at a
+time on the account it started with, and a failure in one item does not stop the others; each
+attempt is reported with its `reason`. It does stop early when the wallet itself is the problem (the
+user declined, a wallet error, the wrong network or account), so the user is not asked again for
+every remaining item; `stoppedBy` then says why.
+
+```ts
+const { steps, stoppedBy } = await spield.redeemMatured({
+  onProgress: ({ seriesId, action, step, index, total }) => console.log(seriesId, action, `${step} ${index}/${total}`),
+});
+for (const s of steps) {
+  if (s.ok) console.log(s.seriesId, s.action, s.result!.explorerUrl);
+  else console.warn(s.seriesId, s.action, s.reason, s.message);   // e.g. 'not_finalized': try again later
 }
 ```
 
+When nothing matured is held, `steps` is empty, so a bot can run it on a schedule. A USTRY series
+that matured but is not finalized yet reports `not_finalized` and settles on a later run, once a NAV
+sample after maturity is published or its grace period ends.
+
 ## Errors
 
-Every error extends `SpieldSdkError` and carries a `code` and the original `cause`. Check the
-subclasses first.
+Every error extends `SpieldSdkError` and carries a `reason` (for code to branch on), a `code` (its
+class) and the original `cause`. Branch on `reason` for what to show the user, and on `retryable`
+for whether to try again:
+
+```ts
+try {
+  await series.buyPt({ amount: '2' });
+} catch (error) {
+  if (!(error instanceof SpieldSdkError)) throw error;
+  if (error.reason === 'insufficient_balance') return showAddFunds();
+  if (error.reason === 'no_liquidity') return showTryASmallerAmount(); // see getInfo().liquidity
+  if (error.reason === 'wallet_rejected') return;                      // the user cancelled
+  if (error.retryable) return retryShortly();                          // rpc_unavailable, rpc_timeout, timing_race
+  showError(error.message);
+}
+```
+
+The full list of reasons is in the [README](./README.md#errors). A `SpieldContractError` also has
+`contractCode` (the contract's own error number) and `contract` (its id), and a
+`SpieldPartialActionError` has `failedReason`, the reason of the step that failed.
+
+The classes still work for coarse handling. Check the subclasses first.
 
 ```ts
 import {

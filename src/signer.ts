@@ -1,5 +1,6 @@
 import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
 import { SpieldSignerError } from './errors';
+import { walletFailureReason } from './internal';
 
 export type SpieldSigner = {
   getAddress(): Promise<string>;
@@ -25,7 +26,7 @@ export class FreighterSigner implements SpieldSigner {
 
   private get freighter(): FreighterApi {
     const injected = this.api ?? (globalThis as { freighterApi?: FreighterApi }).freighterApi;
-    if (!injected) throw new SpieldSignerError('Freighter API is not available.');
+    if (!injected) throw new SpieldSignerError('Freighter API is not available.', undefined, 'wallet_not_installed');
     return injected;
   }
 
@@ -49,7 +50,8 @@ export class FreighterSigner implements SpieldSigner {
     if (!signedTxXdr) {
       // Freighter reports a rejection as `{ error }` rather than throwing.
       const reason = typeof result === 'object' && result.error ? `: ${describe(result.error)}` : '.';
-      throw new SpieldSignerError(`Freighter did not sign the transaction${reason}`, typeof result === 'object' ? result.error : undefined);
+      const cause = typeof result === 'object' ? result.error : undefined;
+      throw new SpieldSignerError(`Freighter did not sign the transaction${reason}`, cause, walletFailureReason(cause));
     }
     return { signedTxXdr };
   }
@@ -82,12 +84,12 @@ export class KeypairSigner implements SpieldSigner {
 
   constructor(secretOrKeypair: string | Keypair) {
     if (!secretOrKeypair) {
-      throw new SpieldSignerError('KeypairSigner needs a Stellar secret key (S...). Is the environment variable set?');
+      throw new SpieldSignerError('KeypairSigner needs a Stellar secret key (S...). Is the environment variable set?', undefined, 'bad_config');
     }
     try {
       this.keypair = typeof secretOrKeypair === 'string' ? Keypair.fromSecret(secretOrKeypair) : secretOrKeypair;
     } catch (cause) {
-      throw new SpieldSignerError('KeypairSigner needs a valid Stellar secret key (S...).', cause);
+      throw new SpieldSignerError('KeypairSigner needs a valid Stellar secret key (S...).', cause, 'bad_config');
     }
   }
 

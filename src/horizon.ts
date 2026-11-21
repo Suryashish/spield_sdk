@@ -36,7 +36,7 @@ export class HorizonClient {
   }
 
   async setupPtTrustline(address: string, signer?: SpieldSigner): Promise<TransactionResult | null> {
-    if (!signer) throw new SpieldSignerError('A signer is required to setup the PT trustline.');
+    if (!signer) throw new SpieldSignerError('A signer is required to setup the PT trustline.', undefined, 'no_signer');
     if ((await this.getPtTrustline(address)).ready) return null;
 
     const { code, issuer } = this.network.assets.pt;
