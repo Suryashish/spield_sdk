@@ -404,7 +404,7 @@ describe('buyPt', () => {
 
 describe('sellPt', () => {
   it('sells with a quote-derived floor and honours slippage and minAmountOut', async () => {
-    const h = makeSeries();
+    const h = makeSeries({ scenario: { ...healthy(), 'pt.balance': usdc(100) } });
     await h.series.sellPt({ pt: '10' });
     expect(h.soroban.writes[0]).toMatchObject({ role: 'router', method: 'sell_pt_for_usdc' });
     expect(h.soroban.writes[0].args).toEqual([OWNER, usdc(10), usdc('9.8') - usdc('9.8') / 100n, 0]);
@@ -413,6 +413,15 @@ describe('sellPt', () => {
     await h.series.sellPt({ pt: '10', minAmountOut: '9.5' });
     expect(h.soroban.writes[2].args[2]).toBe(usdc('9.5'));
     expect(h.ensure).not.toHaveBeenCalled();
+  });
+
+  it('refuses to sell more PT or YT than the wallet holds, before anything is signed', async () => {
+    const h = makeSeries();
+    const steps: string[] = [];
+    await expect(h.series.sellPt({ pt: '1', onProgress: (s) => steps.push(s) })).rejects.toThrow('The wallet holds 0 PT, less than the 1 PT to sell.');
+    await expect(h.series.sellYt({ yt: '1', onProgress: (s) => steps.push(s) })).rejects.toThrow('The wallet holds 0 YT, less than the 1 YT to sell.');
+    expect(steps).toEqual([]);
+    expect(h.soroban.writes).toHaveLength(0);
   });
 
   it('validates and refuses after maturity', async () => {
@@ -427,7 +436,7 @@ describe('sellPt', () => {
 /** A series whose SR balance follows the wrap and the sale, as the chain would. */
 const stateful = (over: Scenario = {}) => {
   const bal = { sr: 0n };
-  const h = makeSeries({ scenario: { ...healthy(), 'sr.balance': () => bal.sr, ...over } });
+  const h = makeSeries({ scenario: { ...healthy(), 'sr.balance': () => bal.sr, 'yieldEngine.balance': usdc(100), ...over } });
   h.soroban.onWrite['sr.deposit'] = (a) => {
     bal.sr += ((a[2] as bigint) * 10n ** 12n) / RATE;
   };

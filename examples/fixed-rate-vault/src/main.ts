@@ -7,6 +7,7 @@ import { SpieldClient } from '@spield/sdk';
 
 const owner = process.env.WALLET_ADDRESS ?? 'GDXHBXYT23MUJWOKNZLTRBYJA2H6LDIL2DVHJCVITEFKQK5QUT2LPBJF';
 const spield = new SpieldClient();
+await spield.loadSeries(); // adds series launched after this SDK version
 
 // blendSeries() narrows the type so `fixedRate` is available. It throws for a USTRY id.
 const series = spield.blendSeries(process.env.SERIES_ID || undefined);

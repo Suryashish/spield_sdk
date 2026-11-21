@@ -71,8 +71,8 @@ const wallet = await connectWallet('xbull');
   whichever account is active, and LOBSTR's API takes no network, so a mismatch is caught here with
   *"… returned a signature that is not valid for GABC…WXYZ on TESTNET"* instead of a failed submission.
 - **Remembering.** The chosen wallet's id is kept in `localStorage`, so `restoreWallet()` works
-  after a reload. `{ remember: false }` skips that; `wallet.disconnect()` forgets it. Albedo and
-  LOBSTR always ask again, so they never restore.
+  after a reload. `{ remember: false }` skips that; `wallet.disconnect()` forgets it. Albedo, LOBSTR
+  and Rabet always ask again, so they never restore; xBull restores only on its older builds.
 - **Account switches.** `wallet.onChange(({ address, network }) => ...)` fires when the user switches
   account or network in Freighter. Other wallets do not report it.
 - **Errors** are `SpieldSignerError` with the wallet's own reason (not installed, declined, locked,
@@ -95,7 +95,9 @@ const spield = new SpieldClient({ signer: new FreighterSigner(freighterApi) });
 ```
 
 **A secret key, in Node.** For scripts, bots and backends. Keep the secret in the environment. Never
-ship a funded secret to a browser.
+ship a funded secret to a browser. To start from nothing (a new key, Friendbot XLM, test USTRY and a
+first purchase), copy the Node quick start in the [README](./README.md#quick-start-node-from-nothing-to-a-fixed-rate);
+it runs as written. `Keypair.random().secret()` from `@stellar/stellar-sdk` makes a new Testnet key.
 
 ```ts
 import { KeypairSigner, SpieldClient } from '@spield/sdk';
@@ -191,6 +193,8 @@ a fallback that never moves under you, set it once:
 
 ```ts
 const spield = new SpieldClient({ defaultSeries: 'testnet-blend-3' });
+// With the hosted list on (the default), an unknown defaultSeries is reported by series(), after
+// loadSeries(), since it may be a series the list adds; with registry: false the constructor throws.
 spield.series();                                     // testnet-blend-3
 ```
 
@@ -284,14 +288,14 @@ Buy PT below face value and it is worth one unit at maturity. The market sets th
 moves with trades.
 
 ```ts
-const quote = await series.quoteBuyPt({ amount: '100' });    // 100 USDC
+const quote = await series.quoteBuyPt({ amount: '2' });      // 2 USDC
 
 quote.amountIn.formatted;         // 100
 quote.ptOut.formatted;            // PT you would receive
 quote.payoutAtMaturity.formatted; // what the PT pays if held to maturity
 quote.fixedApyPct;                // the rate this purchase locks in, after price impact
 
-const result = await series.buyPt({ amount: '100', slippageBps: 50 });
+const result = await series.buyPt({ amount: '2', slippageBps: 50 });
 console.log(result.hash, result.explorerUrl);
 ```
 
@@ -299,7 +303,7 @@ Slippage defaults to 100 bps (1%). To set the floor yourself, pass `minPtOut`, w
 derived one.
 
 ```ts
-await series.buyPt({ amount: '100', minPtOut: quote.ptOut.raw * 995n / 1000n });
+await series.buyPt({ amount: '2', minPtOut: quote.ptOut.raw * 995n / 1000n });
 ```
 
 If the wallet has no trustline for PT, `buyPt` adds it first. That is one more signature and one
@@ -319,10 +323,10 @@ trustline, and the rate is the vault's, not the market's.
 const series = spield.blendSeries('testnet-blend-3');
 
 if ((await series.getInfo()).actions.fixedRateDeposit) {
-  const q = await series.fixedRate.quote({ amount: '100' });
+  const q = await series.fixedRate.quote({ amount: '2' });
   console.log(`${q.amountIn.formatted} USDC -> ${q.payout.formatted} USDC at ${q.ratePct}%`);
 
-  await series.fixedRate.deposit({ amount: '100' });
+  await series.fixedRate.deposit({ amount: '2' });
 }
 ```
 
@@ -337,10 +341,10 @@ large receipt can take more than one call. Repeat until it closes:
 ```ts
 for (let attempt = 0; attempt < 5; attempt += 1) {
   const { fixedRateReceipts } = await series.getPosition();
-  const receipt = fixedRateReceipts.find((r) => r.receiptId === 3);
-  if (!receipt || !receipt.open) break;               // closed receipts drop out of the list
-  console.log(`still owed: ${receipt.remaining.formatted} USDC`);
-  await series.fixedRate.redeem({ receiptId: 3 });
+  const receipt = fixedRateReceipts.find((r) => r.open && r.redeemable); // ids come from the position
+  if (!receipt) break;                                // closed receipts drop out of the list
+  console.log(`receipt ${receipt.receiptId}: still owed ${receipt.remaining.formatted} USDC`);
+  await series.fixedRate.redeem({ receiptId: receipt.receiptId });
 }
 ```
 
@@ -371,11 +375,11 @@ YT receives all the variable yield until maturity. Buying it is a leveraged bet 
 Both calls take the YT amount; the quote tells you what it costs.
 
 ```ts
-const quote = await series.quoteBuyYt({ yt: '50' });
+const quote = await series.quoteBuyYt({ yt: '5' });
 console.log(`${quote.amountOut.formatted} YT costs ${quote.amountIn.formatted} USDC all in`);
 
 await series.buyYt({
-  yt: '50',
+  yt: '5',
   maxAmountIn: quote.amountIn.raw * 102n / 100n,     // optional: refuse to pay more than 2% over the quote
   onProgress: (step, index, total) => console.log(`${step} ${index}/${total}`),
 });
@@ -392,8 +396,8 @@ If the second signature fails, the first has already confirmed. See
 To leave:
 
 ```ts
-const quote = await series.quoteSellYt({ yt: '50' });
-await series.sellYt({ yt: '50', minAmountOut: quote.amountOut.raw * 99n / 100n });
+const quote = await series.quoteSellYt({ yt: '5' });
+await series.sellYt({ yt: '5', minAmountOut: quote.amountOut.raw * 99n / 100n });
 ```
 
 Yield accrues while you hold YT and is collected with `claimYield()`, below. On a USTRY series,
@@ -425,8 +429,8 @@ await ustry.redeem({
 
 Finalizing needs a NAV sample published after maturity, or the series' grace period to have passed.
 Until then `actions.redeem` is false, `warnings` says when it will be possible, and `redeem()`
-throws a `SpieldValidationError` with the same date. Unsplit receipts (sUSTRY) are withdrawn even
-then, because withdrawing them never needs finalization. Redeeming and claiming never read the NAV feed,
+throws a `SpieldValidationError` with the same date. A wallet that holds only unsplit receipts
+(sUSTRY) and no PT can still withdraw them then, because withdrawing never needs finalization. Redeeming and claiming never read the NAV feed,
 so a stale feed does not block them.
 
 On USTRY, `claimYield()` may first run a `sync` step that folds published NAV into the series, so
@@ -486,7 +490,7 @@ import {
 } from '@spield/sdk';
 
 try {
-  await series.buyPt({ amount: '100' });
+  await series.buyPt({ amount: '2' });
 } catch (error) {
   if (error instanceof SpieldPartialActionError) {
     // an earlier step confirmed and a later one failed. See below
@@ -511,7 +515,7 @@ try {
 |---|---|---|
 | `SpieldValidationError` | `validation_error` | Bad input, caught before any network call |
 | `SpieldSignerError` | `signer_error` | No signer, or the wallet refused |
-| `SpieldContractError` | `contract_error` | The contract would revert (simulation failed) |
+| `SpieldContractError` | `contract_error` | The contract would revert (simulation failed), or the transaction failed on chain (the message says why) |
 | `SpieldRpcError` | `rpc_error` | RPC unreachable, account not funded, submission or confirmation failed |
 | `SpieldConfigurationError` | `configuration_error` | Unknown series id, bad client options |
 | `SpieldPartialActionError` | `partial_action` | A multi-step action stopped after an earlier step confirmed |
@@ -534,7 +538,7 @@ that failed (`failedStep`), lists the transactions that already confirmed (`comp
 
 ```ts
 try {
-  await series.sellYt({ yt: '50' });
+  await series.sellYt({ yt: '5' });
 } catch (error) {
   if (error instanceof SpieldPartialActionError) {
     console.error(`"${error.failedStep}" failed after`, error.completedSteps.map((s) => s.explorerUrl));
@@ -571,8 +575,10 @@ await series.buyPt({ amount: 102500000n });     // the same amount in base units
 Results are `TokenAmount`: `{ raw: 102500000n, formatted: '10.25', decimals: 7, symbol: 'USDC' }`.
 Show `formatted`, compute with `raw`. Numbers are accepted, but floating point can produce more than 7 decimals (`0.1 + 0.2` is
 `0.30000000000000004`), and JavaScript prints very small or large numbers in exponent form (`1e-7`),
-which is rejected. Pass strings for anything you compute or read from user input. More than 7
-decimals, a negative amount, or a non-number is a `SpieldValidationError`.
+which is rejected. Pass strings for anything you compute or read from user input. In a series call,
+more than 7 decimals, a zero or negative amount, or a non-number is a `SpieldValidationError`
+(`toBaseUnits` itself converts negatives, for display math). **A `bigint` is always base units**:
+`amount: 100n` is 0.00001, not 100.
 
 Rates, prices and APYs come back as plain numbers (`impliedApyPct: 4.8` means 4.8%).
 
@@ -602,8 +608,8 @@ const spield = new SpieldClient({ series: [mySeries, ...TESTNET_SERIES] });
 ids must be unique. A USTRY series is `source: 'ustry'` with `contracts: { series, market?, oracle,
 receipt, pt, yt, asset }` and an `assetTrustline: { code, issuer }`.
 
-**From a deploy state file.** `scripts/create-e2e-manifest.mjs` turns the output of the Blend
-deploy scripts into a ready-made series:
+**From a deploy state file.** In a clone of the repository, `scripts/create-e2e-manifest.mjs` turns
+the output of the Blend deploy scripts into a ready-made series:
 
 ```bash
 node scripts/create-e2e-manifest.mjs <deploy.state> <out.json> <id> <name>
@@ -636,8 +642,9 @@ const network = customNetwork({
 ```
 
 Other client options: `simulationSource` (the account reads simulate as), `confirmationTimeoutMs`
-(default 120000) and `confirmationPollIntervalMs` (default 1000). Reads retry twice on a transport
-failure; a contract error is never retried.
+(default 120000), `confirmationPollIntervalMs` (default 1000) and `rpcTimeoutMs` (default 30000, the
+deadline for each RPC call, so an RPC that never answers fails with `SpieldRpcError` instead of
+hanging). Reads retry twice on a transport failure; a contract error is never retried.
 
 ## Advanced
 
@@ -671,7 +678,9 @@ const strategy = new BlendStrategyClient(deployment, soroban);   // read-only
 ```
 
 Every write method takes an optional `signer` too, so the client-level one can be left out.
-`SrRouterClient` (the one-transaction USDC routes) and `SrTokensClient` are built the same way.
+`SrRouterClient` (the one-transaction USDC routes) is built the same way. `SrTokensClient` also
+takes a `HorizonClient`, for trustline checks:
+`new SrTokensClient(deployment, soroban, new HorizonClient(deployment), signer)`.
 
 ### Mint PT and YT directly
 
@@ -682,8 +691,8 @@ into SR and hand the SR shares to the yield engine. `mintPy` takes SR shares, no
 const spield = new SpieldClient({ signer });
 await spield.series('testnet-blend-3').ensureTrustlines();     // PT is a classic asset; YT is not
 
-const shares = await sr.previewDeposit({ amount: '50' });       // SR you would get for 50 USDC
-await sr.deposit({ amount: '50', minSharesOut: shares.raw * 99n / 100n });
+const shares = await sr.previewDeposit({ amount: '5' });        // SR you would get for 5 USDC
+await sr.deposit({ amount: '5', minSharesOut: shares.raw * 99n / 100n });
 
 await engine.mintPy({ srIn: shares.raw });                      // PT and YT to the signer
 ```

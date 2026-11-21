@@ -81,6 +81,9 @@ export class KeypairSigner implements SpieldSigner {
   private readonly keypair: Keypair;
 
   constructor(secretOrKeypair: string | Keypair) {
+    if (!secretOrKeypair) {
+      throw new SpieldSignerError('KeypairSigner needs a Stellar secret key (S...). Is the environment variable set?');
+    }
     try {
       this.keypair = typeof secretOrKeypair === 'string' ? Keypair.fromSecret(secretOrKeypair) : secretOrKeypair;
     } catch (cause) {

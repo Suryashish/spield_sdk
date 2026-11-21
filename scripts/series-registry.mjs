@@ -152,7 +152,12 @@ if (command === 'init') {
   let payload;
   if (/^https?:/.test(target)) {
     const head = await fetch(target, { headers: { origin: 'https://example.dapp' } });
-    console.log(`HTTP ${head.status}; access-control-allow-origin: ${head.headers.get('access-control-allow-origin') ?? 'MISSING (browsers will fail)'}; cache-control: ${head.headers.get('cache-control')}`);
+    const cors = head.headers.get('access-control-allow-origin');
+    console.log(`HTTP ${head.status}; access-control-allow-origin: ${cors ?? 'MISSING'}; cache-control: ${head.headers.get('cache-control')}`);
+    if (cors !== '*') {
+      console.error('Browsers cannot read this file without access-control-allow-origin: *. Check the header rule in next.config.ts.');
+      process.exitCode = 1;
+    }
     payload = await adv.fetchSeriesRegistry({ url: target, publicKey: keys }, PASSPHRASE);
   } else {
     payload = adv.verifySeriesRegistry(JSON.parse(await readFile(resolve(target), 'utf8')), keys, PASSPHRASE);

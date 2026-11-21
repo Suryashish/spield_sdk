@@ -14,6 +14,7 @@ export type {
   SeriesConfig,
   SeriesSource,
   SpieldNetwork,
+  SpieldNetworkKey,
   UstrySeriesConfig,
 } from './config';
 

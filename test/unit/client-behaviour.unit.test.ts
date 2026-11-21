@@ -4,6 +4,8 @@ import { TESTNET_SERIES, defineSeries, type BlendSeriesConfig, type SeriesConfig
 import { SpieldConfigurationError, SpieldPartialActionError, SpieldSignerError } from '../../src/errors';
 import { runSteps } from '../../src/series/actions';
 import { signWith } from '../../src/soroban';
+import { tokenAmount } from '../../src/amount';
+import { KeypairSigner } from '../../src/signer';
 
 const tx = (n: number) => ({ hash: String(n).repeat(64), status: 'success' as const, explorerUrl: `https://x/${n}` });
 const blend = TESTNET_SERIES.find((s) => s.source === 'blend') as BlendSeriesConfig;
@@ -82,5 +84,27 @@ describe('SpieldClient series selection', () => {
     expect(h.status).toBe('live');
     expect(h.daysToMaturity).toBe(10);
     expect(h.summary()).toMatchObject({ id: 'a', status: 'live', asset: 'USDC' });
+  });
+});
+
+describe('early, readable failures for common setup mistakes', () => {
+  it('KeypairSigner with a missing secret fails at once, not later with a TypeError', () => {
+    expect(() => new KeypairSigner(undefined as unknown as string)).toThrow(/needs a Stellar secret key/);
+    expect(() => new KeypairSigner('S...')).toThrow(SpieldSignerError);
+  });
+
+  it('defineSeries rejects placeholder addresses instead of failing at the first call', () => {
+    const blend = TESTNET_SERIES.find((s) => s.source === 'blend') as BlendSeriesConfig;
+    expect(() => defineSeries({ ...blend, id: 'my-blend-4', contracts: { ...blend.contracts, market: 'C...' } })).toThrow(
+      /defineSeries: contracts.market is not a contract id/,
+    );
+    expect(defineSeries({ ...blend, id: 'my-blend-4' }).id).toBe('my-blend-4');
+  });
+
+  it('amounts survive JSON.stringify (bigint raw becomes a string)', () => {
+    const a = tokenAmount(105_000_000n, 'USDC');
+    expect(JSON.parse(JSON.stringify({ a }))).toEqual({ a: { raw: '105000000', formatted: '10.5', decimals: 7, symbol: 'USDC' } });
+    expect(Object.keys(a)).toEqual(['raw', 'formatted', 'decimals', 'symbol']);
+    expect({ ...a }).toEqual({ raw: 105_000_000n, formatted: '10.5', decimals: 7, symbol: 'USDC' });
   });
 });

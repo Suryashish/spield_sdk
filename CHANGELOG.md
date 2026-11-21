@@ -17,7 +17,9 @@ anyone using the 0.4 client namespaces.
   `client.portfolio` and `client.protocol` are gone, along with the contract client classes and their
   types at the package root. Build them yourself with `blendDeployment(network, seriesConfig)` and a
   `SorobanClient`; see the Advanced section of USAGE.md. `tokenAmount`, `assertNonNegativeAmount`,
-  `STELLAR_NETWORK_PASSPHRASES` and `PtTrustlineStatus` moved there too.
+  `STELLAR_NETWORK_PASSPHRASES` and `PtTrustlineStatus` moved there too, as did `SCALAR_12`,
+  `fromScalar12`, `YT_MAX_IN_PAD_BPS` and `DEFAULT_ROUTER_SLIPPAGE_BPS`. The types `CallOptions` and
+  `TokenSymbol` are no longer exported.
 - **`testnet()` is network-only.** It returns RPC, Horizon, passphrase and explorer details and no
   contract addresses. `customNetwork()` takes the same fields, without `contracts`, `assets` or
   `decimals`. A deployment is now a `SeriesConfig`, registered with `defineSeries()`.
@@ -101,7 +103,30 @@ anyone using the 0.4 client namespaces.
 - **A trade right after another could fail on chain** ("outside of the footprint"): simulated in
   the same ledger as the account's previous transaction, the YT contract's per-holder write was
   declared read-only. Writes now wait for the next ledger after the account's own last transaction
-  (at most about 5 s).
+  (usually under 5 s, capped at 15 s).
+- **Robustness at the edges** (from a live edge-case run):
+  - An invalid owner address (`getPosition({ owner: 'garbage' })`) is a `SpieldValidationError` raised
+    before any request; it used to leave rejected promises behind that could crash a Node process. A
+    secret key passed as an address is never echoed back.
+  - Every RPC call has a deadline (`rpcTimeoutMs`, default 30 s), so an RPC that never answers fails
+    with `SpieldRpcError` instead of hanging. A junk response is an RPC error, not a `TypeError`.
+  - `getInfo()` throws `SpieldRpcError` when the RPC is down, instead of an empty series that looks
+    healthy.
+  - A signer whose `getAddress()` throws, returns nothing, or that returns something other than a
+    signed transaction gives a `SpieldSignerError`, not a raw `TypeError`.
+  - RPC errors that are plain objects read as their message, not "[object Object]".
+  - `minPtOut: 0` and 100% slippage (no floor) are accepted on Blend `buyPt`; explicit floors above the
+    quote are refused with the quote on Blend `sellPt` and USTRY `buyPt`, like the other trades.
+  - Amount errors say why and what is accepted. `connectWallet` in Node says a browser is needed.
+    `customNetwork` rejects a malformed URL where it is defined.
+- **Selling more PT or YT than the wallet holds** now fails up front with "The wallet holds 0 YT, less
+  than the 1 YT to sell." instead of a misleading error after the first step of a Blend YT sale.
+- **Setup mistakes fail where they are made.** `new KeypairSigner(undefined)` (an unset environment
+  variable) throws at once instead of a `TypeError` later, and `defineSeries` validates the entry,
+  so a placeholder or mistyped address fails immediately instead of at the first call.
+- **`JSON.stringify` works on results.** `TokenAmount` serializes `raw` as a string instead of
+  throwing on the bigint.
+- **USTRY `depositCap` is `null` when uncapped**, as documented and as on Blend series.
 - **On-chain failures said only "Transaction failed on-chain: \<hash\>".** They now explain the cause
   from the transaction's diagnostic events, as a `SpieldContractError`.
 - **Contract-failure decoding did nothing in browsers** (it used Node's `Buffer`), and the generic
@@ -145,7 +170,8 @@ anyone using the 0.4 client namespaces.
   submission, and a wallet that refuses to sign now raise `SpieldRpcError` / `SpieldSignerError`
   instead of raw errors. Contract reverts in reads are translated like writes.
 - Series handles report `status` and `daysToMaturity` live; the Blend handle froze them at creation.
-- `getPosition` scans every vault receipt (it stopped at id 64), and `client.series()` with no id
+- `getPosition` scans past id 64 for vault receipts (it now stops only after five consecutive missing
+  ids), and `client.series()` with no id
   falls back to the newest live series of any source once every Blend series has matured.
 
 - **Vault receipt `remaining` under the October contract.** The newer vault pays each redemption leg

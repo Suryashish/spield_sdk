@@ -122,18 +122,20 @@ export class SrRouterClient {
     const owner = await signerAddress(signer);
     const usdcIn = assertPositiveAmount(input.usdcIn, this.network.decimals);
     assertSlippageBps(input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS);
-    const minOut = input.minPtOut === undefined
-      ? slippageFloor(
-          await this.executableBasis(
-            owner,
-            'buy_pt_with_usdc',
-            [addr(owner), i128(usdcIn), i128(0n), u32(input.deadlineLedger ?? 0)],
-            (await this.quoteBuyPt({ usdcIn })).raw,
-          ),
-          input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS,
-        )
-      : assertNonNegativeAmount(input.minPtOut, this.network.decimals);
-    if (minOut <= 0n) throw new SpieldValidationError('No PT quote is available for that size.');
+    let minOut: bigint;
+    if (input.minPtOut === undefined) {
+      const basis = await this.executableBasis(
+        owner,
+        'buy_pt_with_usdc',
+        [addr(owner), i128(usdcIn), i128(0n), u32(input.deadlineLedger ?? 0)],
+        (await this.quoteBuyPt({ usdcIn })).raw,
+      );
+      // Only a zero quote means "cannot fill"; a zero floor from 100% slippage is the caller's choice.
+      if (basis <= 0n) throw new SpieldValidationError('No PT quote is available for that size.');
+      minOut = slippageFloor(basis, input.slippageBps ?? DEFAULT_ROUTER_SLIPPAGE_BPS);
+    } else {
+      minOut = assertNonNegativeAmount(input.minPtOut, this.network.decimals); // 0 means no floor
+    }
     return this.soroban.write(this.contract, 'buy_pt_with_usdc', [
       addr(owner), i128(usdcIn), i128(minOut), u32(input.deadlineLedger ?? 0),
     ], signer);

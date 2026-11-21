@@ -108,8 +108,10 @@ export function validateSeriesConfig(raw: unknown): SeriesConfig {
   if (!Number.isSafeInteger(expiry) || (expiry as number) < 1_600_000_000 || (expiry as number) > 4_000_000_000) {
     fail('expiry must be a unix timestamp in seconds');
   }
-  if (decimals !== undefined && decimals !== 7) fail('decimals must be 7');
-  const base = { id: id as string, name: name as string, expiry: expiry as number };
+  if (decimals !== undefined && (!Number.isInteger(decimals) || (decimals as number) < 0 || (decimals as number) > 18)) {
+    fail('decimals must be a whole number from 0 to 18');
+  }
+  const base = { id: id as string, name: name as string, expiry: expiry as number, ...(decimals !== undefined ? { decimals: decimals as number } : {}) };
   if (source === 'blend') {
     return {
       ...base,

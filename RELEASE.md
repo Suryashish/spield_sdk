@@ -1,6 +1,7 @@
 # Release
 
-1. Run `pnpm test`.
+1. Run `pnpm run test:all` (typecheck, unit and integration tests, build, package check, local e2e).
+   With a funded disposable key, also run the Testnet suites (`pnpm run test:e2e:testnet`).
 2. Run `pnpm build`.
 3. Run `npm pack --dry-run`.
 4. Publish with `npm publish --access public`.
@@ -19,8 +20,9 @@ Apps pick up a new series from the signed list hosted at
 3. `node scripts/series-registry.mjs add /tmp/s.json` (updates `registry/testnet-series.json`).
 4. `node scripts/series-registry.mjs sign` (signs with the `stellar keys` alias
    `spield_series_registry` into `website/frontendnew/public/sdk/testnet-series.json`).
-5. Deploy the website, then `node scripts/series-registry.mjs verify`. It checks the signature and
-   that the live response carries `access-control-allow-origin`, which browsers need.
+5. Deploy the website (pushing `main` of the website repository deploys it in about two minutes),
+   then `node scripts/series-registry.mjs verify`. It checks the signature and fails unless the live
+   response carries `access-control-allow-origin: *`, which browsers need.
 
 The site and browsers cache the file for up to 5 minutes, so a new series reaches apps within about
 that long. At the next SDK release, also add the series to `TESTNET_SERIES` so it works offline.
@@ -28,8 +30,8 @@ that long. At the next SDK release, also add the series to `TESTNET_SERIES` so i
 **A published id never changes.** Clients never replace an entry they already have, and an old signed
 file can be replayed to a fresh client, so changing an id's contracts would let a replay point it
 back. If a published entry is wrong, publish the corrected series under a new id. The script refuses
-to change a published id, drop a published series, or reuse a built-in id (`--force` overrides, for
-use only before a deploy).
+to change a published id or drop a published series (`--force` overrides these, for use only before a
+deploy), and always refuses to reuse a built-in id with different contracts.
 
 **Signing keys.** Two keys are pinned in `src/registry.ts` (`TESTNET_REGISTRY_KEYS`): the one in use
 (`spield_series_registry`) and a backup (`spield_series_registry_backup`). Keep the backup secret

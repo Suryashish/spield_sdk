@@ -7,6 +7,7 @@ import { SpieldClient } from '@spield/sdk';
 
 const owner = process.env.WALLET_ADDRESS ?? 'GDXHBXYT23MUJWOKNZLTRBYJA2H6LDIL2DVHJCVITEFKQK5QUT2LPBJF';
 const spield = new SpieldClient();
+await spield.loadSeries(); // adds series launched after this SDK version
 
 // Positions come back only for series where the wallet holds something.
 const portfolio = await spield.getPortfolio({ owner });

@@ -3,9 +3,19 @@ import type { TokenAmount, TokenSymbol } from './types';
 
 export const toBaseUnits = (amount: string | number | bigint, decimals = 7): bigint => {
   if (typeof amount === 'bigint') return amount;
+  if (typeof amount !== 'string' && typeof amount !== 'number') {
+    throw new SpieldValidationError(
+      `An amount must be a decimal string like '10.5' (or a number, or a bigint in base units), not ${amount === null ? 'null' : typeof amount}.`,
+    );
+  }
   const s = String(amount).trim();
   if (!/^-?\d+(\.\d+)?$/.test(s)) {
-    throw new SpieldValidationError(`Invalid token amount: ${String(amount)}`);
+    const why = s === ''
+      ? 'it is empty'
+      : /e/i.test(s)
+        ? 'exponent notation is not accepted (pass the number as a string, e.g. String(x) or x.toFixed(7))'
+        : `"${s.length > 24 ? `${s.slice(0, 24)}…` : s}" is not a plain decimal`;
+    throw new SpieldValidationError(`Invalid amount: ${why}. Use a decimal string like '10.5' (up to ${decimals} decimals).`);
   }
   const neg = s.startsWith('-');
   const [wholeRaw, fracRaw = ''] = s.replace('-', '').split('.');
@@ -46,9 +56,12 @@ export const tokenAmount = (
   raw: bigint | number | string,
   symbol: TokenSymbol,
   decimals = 7,
-): TokenAmount => ({
-  raw: BigInt(raw),
-  formatted: fromBaseUnits(raw, decimals),
-  decimals,
-  symbol,
-});
+): TokenAmount => {
+  const amount: TokenAmount = { raw: BigInt(raw), formatted: fromBaseUnits(raw, decimals), decimals, symbol };
+  // JSON has no bigint, so JSON.stringify(info) would throw. Serialize raw as a string instead.
+  // Non-enumerable, so spreads, equality checks and logs see only the four fields.
+  Object.defineProperty(amount, 'toJSON', {
+    value: () => ({ raw: amount.raw.toString(), formatted: amount.formatted, decimals: amount.decimals, symbol: amount.symbol }),
+  });
+  return amount;
+};

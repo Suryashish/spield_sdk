@@ -1,6 +1,7 @@
+import { ownerOrSigner } from './internal';
 import { tokenAmount } from './amount';
 import { TESTNET_SERIES, testnet, type SeriesConfig, type SeriesSource, type SpieldNetwork } from './config';
-import { SpieldConfigurationError, SpieldSignerError } from './errors';
+import { SpieldConfigurationError, SpieldSignerError, SpieldValidationError } from './errors';
 import {
   fetchSeriesRegistry,
   validateSeriesConfig,
@@ -33,7 +34,11 @@ export type SpieldClientOptions = {
    * (built with `defineSeries`) to add a new deployment or to restrict the client to a few.
    */
   series?: readonly SeriesConfig[];
-  /** Series `client.series()` returns when called without an id. Defaults to the newest live Blend series. */
+  /**
+   * Series `client.series()` returns when called without an id. Defaults to the newest live Blend
+   * series. With the hosted list on (the default) an unknown id is reported by `series()`, since the
+   * list may add it; with `registry: false` the constructor throws.
+   */
   defaultSeries?: string;
   /**
    * The hosted, signed series list that adds series launched after this SDK version. On by default
@@ -47,6 +52,8 @@ export type SpieldClientOptions = {
   confirmationTimeoutMs?: number;
   /** Delay between confirmation polls. Defaults to 1 second. */
   confirmationPollIntervalMs?: number;
+  /** Deadline for each RPC call, so an unresponsive RPC fails with SpieldRpcError. Defaults to 30 seconds. */
+  rpcTimeoutMs?: number;
 };
 
 export type ListSeriesFilter = {
@@ -116,6 +123,7 @@ export class SpieldClient {
       signer: options.signer,
       simulationSource: options.simulationSource ?? DEFAULT_SIMULATION_SOURCE,
       confirmationTimeoutMs: options.confirmationTimeoutMs,
+      rpcTimeoutMs: options.rpcTimeoutMs,
       confirmationPollIntervalMs: options.confirmationPollIntervalMs,
     };
     if (this.registry) void this.loadSeries();
@@ -142,7 +150,7 @@ export class SpieldClient {
 
   /** Appended to "unknown series" errors so a caller knows the hosted list is involved. */
   private registryHint(): string {
-    if (this.registryPending) return ' The hosted series list is still loading: await spield.loadSeries() first.';
+    if (this.registryPending) return ' If it is a newly launched series, the hosted series list is still loading: await spield.loadSeries() first.';
     if (this.registryError) return ` The hosted series list could not be loaded (${this.registryError}).`;
     return '';
   }
@@ -248,8 +256,10 @@ export class SpieldClient {
    * redeemable is missed. Defaults to the signer's address.
    */
   async getPortfolio(input: { owner?: string; series?: string[] } = {}): Promise<Portfolio> {
-    const owner = input.owner ?? (await this.context.signer?.getAddress());
-    if (!owner) throw new SpieldSignerError('Pass an owner address or configure a signer.');
+    const owner = await ownerOrSigner(input.owner, this.context.signer);
+    if (input.series !== undefined && !Array.isArray(input.series)) {
+      throw new SpieldValidationError('getPortfolio({ series }) takes an array of series ids.');
+    }
     if (!input.series) await this.loadSeries();
     const ids = input.series ?? this.listSeries().map((s) => s.id);
     const settled = await Promise.allSettled(ids.map((id) => this.series(id).getPosition({ owner })));

@@ -7,6 +7,7 @@ import {
   SpieldClient,
   SpieldConfigurationError,
   SpieldContractError,
+  SpieldPartialActionError,
   SpieldRpcError,
   SpieldSdkError,
   SpieldSignerError,
@@ -16,13 +17,16 @@ import {
 
 /** Order matters only for the subclasses; SpieldSdkError is the base of all of them. */
 const classify = (error: unknown): string => {
+  // A multi-step action (trustline then buy, wrap then buy) that stops after an earlier step
+  // confirmed: `failedStep` names the step that failed, `completedSteps` the ones that went through.
+  if (error instanceof SpieldPartialActionError) {
+    return `partial (stopped at ${error.failedStep}; ${error.completedSteps.length} step(s) already confirmed)`;
+  }
   if (error instanceof SpieldValidationError) return 'validation (fix the input)';
   if (error instanceof SpieldSignerError) return 'signer (no signer, or the wallet refused)';
   if (error instanceof SpieldConfigurationError) return 'configuration (unknown series id, bad client options)';
   if (error instanceof SpieldContractError) return 'contract (the call would revert; the message says why)';
   if (error instanceof SpieldRpcError) return 'rpc (submission or confirmation failed)';
-  // A multi-step action that fails after an earlier step confirmed lands here: the message lists the
-  // hashes that already went through, `code` keeps the original class's code and `cause` the original error.
   if (error instanceof SpieldSdkError) return `sdk error with code "${error.code}"`;
   return 'not an SDK error';
 };
@@ -38,6 +42,7 @@ const attempt = async (label: string, run: () => unknown) => {
 };
 
 const spield = new SpieldClient(); // no signer: reads only
+await spield.loadSeries();
 const live = spield.series('testnet-blend-3');
 
 await attempt('1. malformed amount string', () => toBaseUnits('ten'));
@@ -48,6 +53,7 @@ await attempt('5. write without a signer', () => live.buyPt({ amount: '1' }));
 await attempt('6. position without an owner or signer', () => live.getPosition());
 await attempt('7. trading on a matured series', () => spield.series('testnet-blend-1').quoteBuyPt({ amount: '1' }));
 await attempt('8. unknown series id', () => spield.series('testnet-blend-99'));
-await attempt('9. bad defaultSeries', () => new SpieldClient({ defaultSeries: 'nope' }));
+// With the hosted series list on, an unknown default is reported when it is used, after loadSeries().
+await attempt('9. bad defaultSeries', () => new SpieldClient({ defaultSeries: 'nope', registry: false }));
 await attempt('10. invalid secret key', () => new KeypairSigner('not a secret key'));
 await attempt('11. wrong series type', () => spield.blendSeries('testnet-ustry-2'));

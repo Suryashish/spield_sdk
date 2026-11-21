@@ -15,34 +15,82 @@ npm install @spield/sdk     # or: pnpm add @spield/sdk / yarn add @spield/sdk
 LOBSTR and Albedo (loaded only by `@spield/sdk/wallets`, and only when that wallet is used). You do
 not install them separately.
 
-## Quick start
+## Quick start: Node, from nothing to a fixed rate
+
+This runs as written on Testnet: a new account, free XLM, some USTRY, and a fixed-rate purchase.
+It needs `@stellar/stellar-sdk` for the account and the DEX swap (`npm install @spield/sdk @stellar/stellar-sdk`).
+
+```ts
+import { Asset, Horizon, Keypair, Networks, Operation, TransactionBuilder } from '@stellar/stellar-sdk';
+import { KeypairSigner, SpieldClient } from '@spield/sdk';
+
+// 1. A new Testnet account with free XLM from Friendbot.
+const keypair = Keypair.random();
+await fetch(`https://friendbot.stellar.org/?addr=${keypair.publicKey()}`);
+
+// 2. A client that signs with it, and the newest live USTRY series.
+const spield = new SpieldClient({ signer: new KeypairSigner(keypair) });
+await spield.loadSeries();             // picks up series launched after this SDK version
+const series = spield.ustrySeries();
+
+// 3. Add the USTRY trustline, then swap 100 XLM for USTRY on the Stellar DEX.
+await series.ensureTrustlines();
+const horizon = new Horizon.Server('https://horizon-testnet.stellar.org');
+const USTRY = new Asset('USTRY', 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4');
+const [route] = (await horizon.strictSendPaths(Asset.native(), '100', [USTRY]).call()).records;
+const swap = new TransactionBuilder(await horizon.loadAccount(keypair.publicKey()), {
+  fee: '1000',
+  networkPassphrase: Networks.TESTNET,
+})
+  .addOperation(Operation.pathPaymentStrictSend({
+    sendAsset: Asset.native(), sendAmount: '100', destination: keypair.publicKey(), destAsset: USTRY,
+    destMin: '0.0000001',
+    path: route.path.map((a) => (a.asset_type === 'native' ? Asset.native() : new Asset(a.asset_code!, a.asset_issuer!))),
+  }))
+  .setTimeout(60)
+  .build();
+swap.sign(keypair);
+await horizon.submitTransaction(swap);
+
+// 4. Check the market, then lock a fixed rate with 1 USTRY.
+const info = await series.getInfo();   // impliedApyPct, liquidity, actions, warnings
+const quote = await series.quoteBuyPt({ amount: '1' });
+console.log(`1 USTRY buys ${quote.ptOut.formatted} PT at ${quote.fixedApyPct.toFixed(2)}% fixed`);
+const result = await series.buyPt({ amount: '1' });
+console.log(result.explorerUrl);
+
+// 5. What you hold, and when to redeem it.
+const position = await series.getPosition();
+console.log(`${position.pt.formatted} PT; call series.redeem() after ${series.maturityDate.toISOString().slice(0, 10)}`);
+```
+
+Testnet pools are small (a few hundred USTRY, about a dozen USDC on Blend), so keep amounts to a
+few units and check `info.liquidity` first: a size the pool cannot fill is refused with a clear
+message, and a large one moves the price (`quote.fixedApyPct` falls below `info.impliedApyPct`).
+
+## Quick start: in a browser
 
 ```ts
 import { SpieldClient } from '@spield/sdk';
-import { pickWallet } from '@spield/sdk/wallets';
+import { pickWallet, restoreWallet } from '@spield/sdk/wallets';
 
-const wallet = await pickWallet();   // the user picks Freighter, xBull, LOBSTR, Albedo, Rabet or Hana
-const spield = new SpieldClient({ signer: wallet ?? undefined }); // Testnet; reads need no signer
+// On page load, last time's wallet (no prompt); on a button click, a picker dialog.
+const wallet = (await restoreWallet()) ?? (await pickWallet());   // null if the user closes it
+const spield = new SpieldClient({ signer: wallet ?? undefined });  // reads work without a wallet
+await spield.loadSeries();
 
-// 1. Pick a series
-await spield.loadSeries();       // adds series launched after this SDK version (optional, never throws)
-spield.listSeries({ status: 'live' });
-// [{ id: 'testnet-blend-3', name: 'Blend USDC Series 3', asset: 'USDC', daysToMaturity: 28, ... }, ...]
+spield.listSeries({ status: 'live' });   // [{ id, name, asset, maturityDate, daysToMaturity, ... }]
 const series = spield.series('testnet-blend-3');
 
-// 2. See what it offers right now
 const info = await series.getInfo();
-info.impliedApyPct;   // fixed APY a PT buyer locks in today, e.g. 4.8
-info.actions.buyPt;   // false if the pool is empty or the series matured
+info.impliedApyPct;   // fixed APY a PT buyer locks in today
+info.actions.buyPt;   // false if the pool is empty, the series matured, or the cap is reached
 info.warnings;        // plain-English reasons when something is unavailable
 
-// 3. Lock a fixed rate
-const quote = await series.quoteBuyPt({ amount: '100' });  // 100 USDC
-quote.fixedApyPct;                                         // after price impact
-await series.buyPt({ amount: '100' });                     // adds the PT trustline first if needed
-
-// 4. At maturity
-await series.redeem();                                     // all PT back to USDC
+const quote = await series.quoteBuyPt({ amount: '1' });   // 1 USDC
+await series.buyPt({ amount: '1' });                      // adds the PT trustline first if needed
+// ...after maturity:
+await series.redeem();                                    // all PT back to USDC
 ```
 
 Every write simulates first, asks the wallet to sign, submits, and resolves once the network
@@ -70,11 +118,11 @@ buying YT is a leveraged bet that rates go up. Each series has a market where PT
 
 | Call | What it does |
 |---|---|
-| `new SpieldClient({ signer?, series?, defaultSeries?, registry? })` | Testnet by default. `series` replaces the built-in registry; `registry: false` turns off the hosted list |
+| `new SpieldClient({ signer?, series?, defaultSeries?, registry? })` | Testnet by default. `series` replaces the built-in registry; `registry: false` turns off the hosted list, `registry: { url, publicKey, timeoutMs, fetch }` configures it |
 | `listSeries({ source?, status? })` | Every known series, newest maturity first. No network call |
 | `series(id?)` | A handle for one series. Without an id: your `defaultSeries`, else the newest live Blend series |
 | `blendSeries(id?)` / `ustrySeries(id?)` | The same, typed to one source (no narrowing needed); without an id, the newest live series of that source |
-| `getPortfolio({ owner? })` | Every non-empty position across all series, live and matured |
+| `getPortfolio({ owner?, series? })` | Every non-empty position across all series (or the ids you pass), live and matured |
 | `loadSeries({ refresh? })` | Adds series launched after this SDK version, from Spield's signed hosted list. Starts on its own; await it at startup |
 
 ### Every series (Blend and USTRY)
@@ -106,11 +154,13 @@ trustline.
 
 ```ts
 if (series.source === 'blend') {
-  await series.fixedRate.quote({ amount: '100' });          // { payout, ratePct }
-  await series.fixedRate.deposit({ amount: '100' });
+  await series.fixedRate.quote({ amount: '1' });            // { amountIn, payout, ratePct }
+  await series.fixedRate.deposit({ amount: '1' });
   // the receipt shows up in getPosition().fixedRateReceipts right away;
-  // once `redeemable` is true (after maturity):
-  await series.fixedRate.redeem({ receiptId: 3 });
+  // after maturity, redeem each one whose `redeemable` is true:
+  for (const r of (await series.getPosition()).fixedRateReceipts) {
+    if (r.redeemable) await series.fixedRate.redeem({ receiptId: r.receiptId });
+  }
 }
 ```
 
@@ -140,9 +190,10 @@ never change one the SDK already ships. See [USAGE.md](./USAGE.md#new-series-arr
 **Matured series stay in the registry.** Holders still redeem and claim through them. `getPortfolio`
 scans all of them so nothing redeemable is missed.
 
-**Amounts.** Strings and numbers are human amounts (`'10.5'`). A `bigint` is already in base units.
-Every Spield token has 7 decimals. Results come back as `TokenAmount`:
-`{ raw: 105000000n, formatted: '10.5', decimals: 7, symbol: 'USDC' }`.
+**Amounts.** Strings and numbers are human amounts (`'10.5'`). **A `bigint` is already in base
+units**, so `amount: 100n` means 0.00001, not 100. Every Spield token has 7 decimals. Results come back as `TokenAmount`:
+`{ raw: 105000000n, formatted: '10.5', decimals: 7, symbol: 'USDC' }`. `JSON.stringify` writes `raw`
+as a string, so results can be logged or sent as JSON directly.
 
 ```ts
 import { fromBaseUnits, toBaseUnits } from '@spield/sdk';
@@ -162,7 +213,7 @@ step that already confirmed; read `getPosition()` before retrying, because retry
 
 ```ts
 await series.buyYt({
-  yt: '50',
+  yt: '5',
   onProgress: (step, i, total) => console.log(`${step} ${i}/${total}`), // wrap 1/2, buy 2/2
 });
 ```
@@ -180,7 +231,7 @@ In a browser, let users connect the wallet they already have, from `@spield/sdk/
 
 | Call | What it does |
 |---|---|
-| `pickWallet({ title?, theme? })` | A ready-made picker dialog. Resolves to a connected wallet, or `null` if closed |
+| `pickWallet({ title?, theme?, remember?, networkPassphrase? })` | A ready-made picker dialog. Resolves to a connected wallet, or `null` if closed |
 | `connectWallet(id)` | Connect one wallet: `'freighter'`, `'xbull'`, `'lobstr'`, `'albedo'`, `'rabet'`, `'hana'` |
 | `restoreWallet()` | Last time's wallet, without a prompt, or `null`. Call it on page load |
 | `listWallets()` | Every supported wallet and whether this browser has it, to build your own picker |
@@ -211,29 +262,38 @@ Contract reverts are translated to plain English per contract, so `Error(Contrac
 | `SpieldValidationError` | Bad input, caught before any network call |
 | `SpieldSignerError` | No signer, or the wallet refused |
 | `SpieldContractError` | The contract would revert (simulation failed), or the transaction failed on chain (the message says why) |
-| `SpieldRpcError` | RPC unreachable, account not funded, submission or confirmation failed |
+| `SpieldRpcError` | RPC unreachable or silent (each call has a 30 s deadline, `rpcTimeoutMs`), account not funded, submission or confirmation failed |
 | `SpieldConfigurationError` | Unknown series id, bad client options |
 | `SpieldPartialActionError` | A multi-step action stopped after an earlier step confirmed |
 
 All extend `SpieldSdkError` and carry a `code` and the original `cause`. Confirmation waits up to two
-minutes by default (`confirmationTimeoutMs`).
+minutes by default (`confirmationTimeoutMs`). Addresses are checked before any request: an invalid
+owner is a `SpieldValidationError`, and a wallet that fails to give its address or returns something
+that is not a signed transaction is a `SpieldSignerError`.
 
 ## Testnet series
 
-These ship inside the SDK (`TESTNET_SERIES` in [`src/config.ts`](./src/config.ts)). Series launched
-later come from the hosted list through `loadSeries()`.
+These ship inside the SDK (exported as `TESTNET_SERIES`). Series launched later come from the
+hosted list through `loadSeries()`. `status` and `daysToMaturity` come from the clock, so a series
+turns `matured` by itself at its maturity time.
 
 | id | Asset | Maturity (UTC) |
 |---|---|---|
 | `testnet-blend-3` | USDC | 2026-12-17 |
 | `testnet-ustry-2` | USTRY | 2026-11-28 |
-| `testnet-blend-2` | USDC | 2026-11-22 |
+| `testnet-blend-2` | USDC | 2026-11-22 21:49 (deposit cap reached: exits only) |
 | `testnet-blend-1` | USDC | 2026-09-29 (matured) |
 
-Getting test funds: Blend series use Blend's Testnet USDC
-(`USDC:GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56`). USTRY series use Testnet USTRY
-(`USTRY:GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4`), which trades against Circle's
-Testnet USDC on the Stellar DEX.
+### Getting test funds
+
+| You need | How |
+|---|---|
+| XLM (fees, reserves) | Friendbot: `https://friendbot.stellar.org/?addr=G...` gives 10,000 test XLM |
+| USTRY, for USTRY series | `series.ensureTrustlines()`, then swap XLM for `USTRY:GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4` on the Stellar DEX, as in the Node quick start (100 XLM buys about 60 USTRY) |
+| USDC, for Blend series | Blend's own Testnet USDC, `USDC:GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56`. Add its trustline, then use the faucet in Blend's testnet app (testnet.blend.capital). Circle's Testnet USDC is a different asset and does not work for Blend series |
+
+The SDK checks balances before any signature, so a wallet without the right asset gets a message
+naming the asset and issuer it needs.
 
 ### Your own deployment
 
@@ -274,8 +334,8 @@ pnpm run test:package        # imports the built ESM and CJS bundles, both entry
 pnpm run test:e2e:testnet    # live reads against every Testnet series
 ```
 
-The Testnet write suite runs only when `SPIELD_E2E_SECRET` holds a disposable funded account
-(copy `.env.e2e.example`).
+These run from a clone of the repository. The Testnet write suite runs only when
+`SPIELD_E2E_SECRET` holds a disposable funded account (copy `.env.e2e.example`).
 
 ---
 

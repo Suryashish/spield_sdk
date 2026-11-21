@@ -1,3 +1,5 @@
+import { SpieldConfigurationError } from './errors';
+import { validateSeriesConfig } from './registry';
 /**
  * Network and series configuration.
  *
@@ -34,10 +36,17 @@ export const testnet = (): SpieldNetwork => ({
 });
 
 /** Point the SDK at another RPC/Horizon (a local quickstart, a private RPC provider). */
-export const customNetwork = (network: Omit<SpieldNetwork, 'key'> & { key?: SpieldNetworkKey }): SpieldNetwork => ({
-  key: 'custom',
-  ...network,
-});
+export const customNetwork = (network: Omit<SpieldNetwork, 'key'> & { key?: SpieldNetworkKey }): SpieldNetwork => {
+  for (const field of ['rpcUrl', 'horizonUrl'] as const) {
+    try {
+      new URL(network?.[field]);
+    } catch {
+      throw new SpieldConfigurationError(`customNetwork: ${field} must be a full URL (https://...), got ${JSON.stringify(network?.[field])}.`);
+    }
+  }
+  if (!network.networkPassphrase) throw new SpieldConfigurationError('customNetwork: networkPassphrase is required.');
+  return { key: 'custom', ...network };
+};
 
 export type SeriesSource = 'blend' | 'ustry';
 
@@ -180,7 +189,14 @@ export const TESTNET_SERIES: readonly SeriesConfig[] = [
 ];
 
 /** Describe your own deployment (a fresh series, a local stack) so the client can serve it. */
-export const defineSeries = <T extends SeriesConfig>(config: T): T => config;
+export const defineSeries = <T extends SeriesConfig>(config: T): T => {
+  try {
+    validateSeriesConfig(config);
+  } catch (e) {
+    throw new SpieldConfigurationError(`defineSeries: ${(e as Error).message}.`, e);
+  }
+  return config;
+};
 
 /**
  * The shape the low-level Blend contract clients take: one network plus one Blend series' contracts.

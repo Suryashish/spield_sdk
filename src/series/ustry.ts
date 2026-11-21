@@ -1,6 +1,7 @@
+import { ownerOrSigner } from '../internal';
 import { assertNonNegativeAmount, assertPositiveAmount, fromBaseUnits, tokenAmount } from '../amount';
 import type { SpieldNetwork, UstrySeriesConfig } from '../config';
-import { SpieldConfigurationError, SpieldSignerError, SpieldValidationError } from '../errors';
+import { SpieldConfigurationError, SpieldRpcError, SpieldSignerError, SpieldValidationError } from '../errors';
 import { signerAddress } from '../internal';
 import type { SpieldSigner } from '../signer';
 import { SorobanClient } from '../soroban';
@@ -134,6 +135,7 @@ class UstrySeriesHandle implements UstrySeries {
         signer: ctx.signer,
         simulationSource: ctx.simulationSource,
         confirmationTimeoutMs: ctx.confirmationTimeoutMs,
+        rpcTimeoutMs: ctx.rpcTimeoutMs,
         confirmationPollIntervalMs: ctx.confirmationPollIntervalMs,
       });
     this.decimals = config.decimals ?? 7;
@@ -263,6 +265,8 @@ class UstrySeriesHandle implements UstrySeries {
       m?.isCustodyOk(),
       m?.isPaused(),
     ]);
+    // An unreachable RPC fails every read: report that, rather than an empty series that looks healthy.
+    if (cfgR.status === 'rejected' && statusR.status === 'rejected' && statusR.reason instanceof SpieldRpcError) throw statusR.reason;
     const cfg = ok(cfgR);
     const status = ok(statusR);
     const state = status?.state;
@@ -343,7 +347,8 @@ class UstrySeriesHandle implements UstrySeries {
       ptPrice: hasPrice ? (Number(ptPrice12) / 1e12) * (Number(factor) / Number(USTRY_FACTOR_SCALE)) : null,
       liquidity: this.amount(pool, 'USTRY'),
       tvl: this.amount(outstanding, 'USTRY'),
-      depositCap: cfg ? cfg.cap : null,
+      // A zero or i128-max cap means uncapped, reported as null like Blend series.
+      depositCap: cfg && cfg.cap.raw > 0n && cfg.cap.raw < (1n << 127n) - 1n ? cfg.cap : null,
       depositHeadroom: headroom === null ? null : this.amount(headroom, 'USTRY'),
       fixedRateVaultPct: null,
       paused: Boolean(cfg?.paused) || marketPaused,
@@ -355,8 +360,7 @@ class UstrySeriesHandle implements UstrySeries {
   // ------------------------------------------------------------------ position
 
   async getPosition(input: { owner?: string } = {}): Promise<SeriesPosition> {
-    const owner = input.owner ?? (await this.ctx.signer?.getAddress());
-    if (!owner) throw new SpieldSignerError('Pass an owner address or configure a signer.');
+    const owner = await ownerOrSigner(input.owner, this.ctx.signer);
     const m = this.market;
     const now = this.now();
     const [holding, state] = await Promise.all([this.series.getHolding(owner), this.series.getState()]);
@@ -481,12 +485,13 @@ class UstrySeriesHandle implements UstrySeries {
     const { signer, owner } = await this.signerOf(input);
     await this.assertWalletHolds(owner, amountIn, 'buy PT');
 
-    let minOut = explicitMin;
-    if (minOut === undefined) {
-      const quoted = (await market.quoteBuyPt(amountIn)).raw;
-      if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
-      minOut = slippageFloor(await this.executable(market.simulateBuyPt(owner, amountIn), quoted), bps);
+    // Quote even with an explicit floor, so a floor above the price is refused with an accurate reason.
+    const quoted = (await market.quoteBuyPt(amountIn)).raw;
+    if (quoted <= 0n) throw new SpieldValidationError('No quote: the pool cannot fill this size right now.');
+    if (explicitMin !== undefined && explicitMin > quoted) {
+      throw new SpieldValidationError(`minPtOut is above the ${fromBaseUnits(quoted, this.decimals)} PT the pool gives for that amount right now.`);
     }
+    const minOut = explicitMin ?? slippageFloor(await this.executable(market.simulateBuyPt(owner, amountIn), quoted), bps);
     return runSteps(
       [{ name: 'buy', run: () => market.swapExactAssetForPt({ assetIn: amountIn, minPtOut: minOut, signer }) }],
       input.onProgress,

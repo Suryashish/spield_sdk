@@ -40,13 +40,14 @@ ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+let openPicker: Promise<ConnectedWallet | null> | undefined;
+
 /**
  * Show a small wallet-picker dialog and resolve with the connected wallet, or `null` if the user
  * closes it. Lists every supported wallet, marks the ones this browser has, links to installs for
  * the rest, and shows the wallet's own error (declined, wrong network) so the user can try again.
+ * Closing always works, even while a wallet popup is open. Browser only.
  */
-let openPicker: Promise<ConnectedWallet | null> | undefined;
-
 export function pickWallet(options: PickWalletOptions = {}): Promise<ConnectedWallet | null> {
   const doc = (globalThis as { document?: Document }).document;
   if (!doc?.body) {

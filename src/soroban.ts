@@ -11,6 +11,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk';
 import { explorerTx, type SpieldNetwork, type SpieldNetworkConfig } from './config';
+import { errorText, signerAddress } from './internal';
 import { SpieldContractError, SpieldRpcError, SpieldSdkError, SpieldSignerError } from './errors';
 import type { SpieldSigner } from './signer';
 import type { TransactionResult } from './types';
@@ -26,8 +27,12 @@ export type SorobanContext = {
   simulationSource: string;
   confirmationTimeoutMs?: number;
   confirmationPollIntervalMs?: number;
+  /** Deadline for each RPC call (simulate, submit, account and ledger reads). Defaults to 30 seconds. */
+  rpcTimeoutMs?: number;
 };
 
+/** An RPC that accepts the connection and never answers must not hang a call forever. */
+export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 export const DEFAULT_SIMULATION_SOURCE = 'GBNK7ZOQIZL3HM2LPY7WWJJL3C5YCOEUIJAF4UBSPIEWCEIC2HFSBVVI';
 /** Testnet RPC can index an accepted transaction noticeably after ledger close. */
 export const DEFAULT_CONFIRMATION_TIMEOUT_MS = 120_000;
@@ -73,7 +78,7 @@ export class SorobanClient {
     // Normalise those into SpieldContractError so callers can handle them cleanly.
     let sim: Awaited<ReturnType<typeof this.server.simulateTransaction>>;
     try {
-      sim = await this.simulateWithRetry(tx);
+      sim = await this.bounded(this.simulateWithRetry(tx), method);
     } catch (err) {
       if (err instanceof TypeError) {
         throw new SpieldContractError(
@@ -81,14 +86,15 @@ export class SorobanClient {
           err,
         );
       }
-      throw new SpieldRpcError(
-        `${method} could not reach the RPC at ${this.context.network.rpcUrl}: ${err instanceof Error ? err.message : String(err)}`,
-        err,
-      );
+      if (err instanceof SpieldRpcError) throw err;
+      throw new SpieldRpcError(`${method}: the RPC at ${this.context.network.rpcUrl} failed: ${errorText(err)}`, err);
     }
     if (rpc.Api.isSimulationError(sim)) {
       const raw = simulationErrorText(sim);
       throw new SpieldContractError(this.describeError(raw, method), raw);
+    }
+    if (!rpc.Api.isSimulationSuccess(sim) && !(sim as { result?: unknown }).result) {
+      throw new SpieldRpcError(`${method}: the RPC at ${this.context.network.rpcUrl} returned an unexpected response.`, sim);
     }
     const retval = sim.result?.retval;
     return (retval ? scValToNative(retval) : undefined) as T;
@@ -161,14 +167,14 @@ export class SorobanClient {
     args: xdr.ScVal[] = [],
     signer = this.context.signer,
   ): Promise<TransactionResult> {
-    if (!signer) throw new SpieldSignerError('A signer is required for write transactions.');
-    const walletAddress = await signer.getAddress();
+    const walletAddress = await signerAddress(signer);
     await this.waitForNewLedger(walletAddress);
     const contract = new Contract(contractId);
     let sourceAccount: Awaited<ReturnType<rpc.Server['getAccount']>>;
     try {
-      sourceAccount = await this.server.getAccount(walletAddress);
+      sourceAccount = await this.bounded(this.server.getAccount(walletAddress), method);
     } catch (err) {
+      if (err instanceof SpieldRpcError && /did not answer/.test(err.message)) throw err;
       throw new SpieldRpcError(
         `Could not load account ${walletAddress}. It may not be funded yet (on Testnet, use Friendbot).`,
         err,
@@ -184,26 +190,34 @@ export class SorobanClient {
 
     let sim: Awaited<ReturnType<rpc.Server['simulateTransaction']>>;
     try {
-      sim = await this.server.simulateTransaction(built);
+      sim = await this.bounded(this.server.simulateTransaction(built), method);
     } catch (err) {
-      throw new SpieldRpcError(`${method} simulation could not reach the RPC: ${err instanceof Error ? err.message : String(err)}`, err);
+      if (err instanceof SpieldRpcError) throw err;
+      throw new SpieldRpcError(`${method}: the RPC at ${this.context.network.rpcUrl} failed to simulate: ${errorText(err)}`, err);
     }
     if (rpc.Api.isSimulationError(sim)) {
       const raw = simulationErrorText(sim);
       throw new SpieldContractError(this.describeError(raw, method), raw);
     }
     const prepared = rpc.assembleTransaction(built, sim).build();
-    const { signedTxXdr } = await signWith(signer, prepared.toXDR(), {
+    const { signedTxXdr } = await signWith(signer!, prepared.toXDR(), {
       networkPassphrase: this.context.network.networkPassphrase,
       address: walletAddress,
     });
 
-    const signed = TransactionBuilder.fromXDR(signedTxXdr, this.context.network.networkPassphrase);
+    let signed: ReturnType<typeof TransactionBuilder.fromXDR>;
+    try {
+      if (typeof signedTxXdr !== 'string' || !signedTxXdr) throw new Error('no signed transaction');
+      signed = TransactionBuilder.fromXDR(signedTxXdr, this.context.network.networkPassphrase);
+    } catch (err) {
+      throw new SpieldSignerError(`The wallet returned something that is not a signed transaction (${errorText(err)}).`, err);
+    }
     let sent: Awaited<ReturnType<rpc.Server['sendTransaction']>>;
     try {
-      sent = await this.server.sendTransaction(signed);
+      sent = await this.bounded(this.server.sendTransaction(signed), method);
     } catch (err) {
-      throw new SpieldRpcError(`Submitting ${method} failed: ${err instanceof Error ? err.message : String(err)}`, err);
+      if (err instanceof SpieldRpcError) throw err;
+      throw new SpieldRpcError(`Submitting ${method} failed: ${errorText(err)}`, err);
     }
     if (sent.status === 'ERROR') {
       throw new SpieldRpcError(`Submission failed: ${JSON.stringify(sent.errorResult)}`, sent.errorResult);
@@ -224,7 +238,7 @@ export class SorobanClient {
    * last update. Simulated in the same ledger as that update, the rate has not moved, so the entry is
    * declared read-only; one ledger later, when the transaction applies, it has, the contract writes
    * it, and the network rejects the transaction for touching storage outside its footprint. Waiting
-   * for the next ledger (about 5 s at most, and only right after this account's own transaction)
+   * for the next ledger (usually under 5 s, capped at 15 s, and only right after this account's own transaction)
    * makes the simulation see the moved rate and declare the write.
    */
   private async waitForNewLedger(account: string): Promise<void> {
@@ -233,7 +247,7 @@ export class SorobanClient {
     const deadline = Date.now() + NEW_LEDGER_WAIT_MS;
     while (Date.now() < deadline) {
       try {
-        if ((await this.server.getLatestLedger()).sequence > last) return;
+        if ((await this.bounded(this.server.getLatestLedger(), 'getLatestLedger')).sequence > last) return;
       } catch {
         return; // RPC trouble surfaces on the real call; never block on this check
       }
@@ -264,6 +278,20 @@ export class SorobanClient {
     return `${method} failed on chain.${tail} See the explorer for details.`;
   }
 
+  /** Every RPC call gets a deadline, so an RPC that accepts the connection and never answers cannot hang a call. */
+  private bounded<T>(work: Promise<T>, method: string): Promise<T> {
+    const ms = positiveMs(this.context.rpcTimeoutMs, DEFAULT_RPC_TIMEOUT_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new SpieldRpcError(`${method}: the RPC at ${this.context.network.rpcUrl} did not answer within ${Math.round(ms / 1000)} s.`)),
+        ms,
+      );
+    });
+    work.catch(() => undefined); // settled by the race below; never an unhandled rejection
+    return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+  }
+
   private describeError(raw: string, method: string): string {
     if (this.context.resolveError) return this.context.resolveError(raw, method);
     const network = this.context.network as Partial<SpieldNetworkConfig>;
@@ -279,7 +307,7 @@ export class SorobanClient {
 
     do {
       try {
-        const result = await this.server.getTransaction(hash);
+        const result = await this.bounded(this.server.getTransaction(hash), 'getTransaction');
         if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
           if (result.ledger) lastConfirmedLedger.set(account, result.ledger);
           return { hash, status: 'success', explorerUrl: explorerTx(this.context.network, hash) };
@@ -327,28 +355,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const lastConfirmedLedger = new Map<string, number>();
 const NEW_LEDGER_WAIT_MS = 15_000;
 
-/** Readable text for anything a wallet or RPC throws: an Error, a string, or a plain object. */
-export const errorText = (err: unknown, fallback = 'unknown error'): string => {
-  if (err instanceof Error && err.message) return err.message;
-  if (typeof err === 'string' && err) return err;
-  if (err && typeof err === 'object') {
-    for (const key of ['message', 'error', 'reason', 'description', 'detail']) {
-      const value = (err as Record<string, unknown>)[key];
-      if (typeof value === 'string' && value) return value;
-      if (value && typeof value === 'object') {
-        const nested = errorText(value, '');
-        if (nested) return nested;
-      }
-    }
-    try {
-      const json = JSON.stringify(err);
-      if (json && json !== '{}') return json.length > 300 ? `${json.slice(0, 300)}…` : json;
-    } catch {
-      // circular: fall through
-    }
-  }
-  return fallback;
-};
+export { errorText } from './internal';
 const positiveMs = (value: number | undefined, fallback: number) =>
   Number.isFinite(value) && (value ?? 0) > 0 ? Math.floor(value!) : fallback;
 

@@ -5,6 +5,7 @@
 import { SpieldClient } from '@spield/sdk';
 
 const spield = new SpieldClient();
+await spield.loadSeries(); // adds series launched after this SDK version
 
 // listSeries() needs no network call. getInfo() is the live read, so run them in parallel.
 const summaries = spield.listSeries();

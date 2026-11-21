@@ -175,6 +175,9 @@ function wrap(adapter: WalletAdapter, address: string, passphrase: string): Conn
  */
 export async function connectWallet(id: WalletId, options: WalletOptions = {}): Promise<ConnectedWallet> {
   const adapter = adapterFor(id);
+  if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
+    throw new SpieldConfigurationError('Browser wallets need a browser page. In Node, sign with KeypairSigner.');
+  }
   const passphrase = options.networkPassphrase ?? STELLAR_NETWORK_PASSPHRASES.TESTNET;
   if (!adapter.webBased && !(await withTimeout(adapter.isInstalled(), PROBE_TIMEOUT_MS, false))) {
     throw new SpieldSignerError(`${adapter.name} is not installed in this browser. Get it at ${adapter.installUrl}`);
@@ -196,7 +199,8 @@ export async function connectWallet(id: WalletId, options: WalletOptions = {}): 
 /**
  * Reconnect the wallet the user chose last time, without a prompt, or `null` when there is none
  * (nothing remembered, the wallet no longer grants access, or it is on another network). Call it
- * on page load. Albedo and Rabet always ask again, so they never restore.
+ * on page load. Albedo, LOBSTR and Rabet always ask again, so they never restore; xBull restores
+ * only on its older builds.
  */
 export async function restoreWallet(options: Omit<WalletOptions, 'remember'> = {}): Promise<ConnectedWallet | null> {
   let id: string | null | undefined;

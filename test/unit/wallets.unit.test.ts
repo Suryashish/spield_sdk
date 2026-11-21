@@ -51,6 +51,7 @@ vi.mock('@albedo-link/intent', () => ({ default: albedo }));
 const g = globalThis as Record<string, unknown>;
 const memory = new Map<string, string>();
 beforeEach(() => {
+  g.window = globalThis; // the wallets module runs in a browser page
   memory.clear();
   g.localStorage = {
     getItem: (k: string) => memory.get(k) ?? null,
@@ -60,6 +61,7 @@ beforeEach(() => {
   freighter.getNetwork.mockImplementation(async () => ({ network: 'TESTNET' }));
 });
 afterEach(() => {
+  delete g.window;
   delete g.xBullSDK;
   delete g.rabet;
   delete g.hanaWallet;
@@ -211,7 +213,9 @@ describe('wallets', () => {
     expect(await restoreWallet()).toBeNull();
   });
 
-  it('pickWallet needs a page', async () => {
+  it('pickWallet and connectWallet say a browser is needed when run in Node', async () => {
     await expect(pickWallet()).rejects.toBeInstanceOf(SpieldConfigurationError);
+    delete g.window;
+    await expect(connectWallet('albedo')).rejects.toThrow('Browser wallets need a browser page. In Node, sign with KeypairSigner.');
   });
 });

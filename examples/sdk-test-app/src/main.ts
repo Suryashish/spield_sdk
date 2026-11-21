@@ -231,16 +231,19 @@ if (walletPicker) {
   }
 }
 
-// ---- Series picker: built from listSeries(), so a new series in the registry shows up on its own.
+// ---- Series picker: built from listSeries() once the hosted list has loaded, so a series launched
+// after this SDK version shows up on its own.
 const seriesPicker = document.querySelector<HTMLSelectElement>('#series-picker');
 if (seriesPicker) {
-  for (const s of readClient.listSeries()) {
-    const option = document.createElement('option');
-    option.value = s.id;
-    option.textContent = `${s.name} · ${s.asset} · ${s.status === 'live' ? `${s.daysToMaturity}d left` : 'matured'}`;
-    option.selected = s.id === selectedSeriesId;
-    seriesPicker.append(option);
-  }
+  void readClient.loadSeries().then(() => {
+    for (const s of readClient.listSeries()) {
+      const option = document.createElement('option');
+      option.value = s.id;
+      option.textContent = `${s.name} · ${s.asset} · ${s.status === 'live' ? `${s.daysToMaturity}d left` : 'matured'}`;
+      option.selected = s.id === selectedSeriesId;
+      seriesPicker.append(option);
+    }
+  });
   seriesPicker.addEventListener('change', () => {
     selectedSeriesId = seriesPicker.value;
     void onSeriesChanged();
@@ -330,7 +333,8 @@ void onSeriesChanged();
 /** Show the static summary at once, then the live `getInfo()` read. */
 async function onSeriesChanged() {
   const summary = current().summary();
-  const config = TESTNET_SERIES.find((c) => c.id === selectedSeriesId);
+  // Built-in series show their contract config; a series from the hosted list shows its summary only.
+  const config = TESTNET_SERIES.find((c) => c.id === selectedSeriesId) ?? null;
   const configPre = document.querySelector<HTMLPreElement>('#contract-config');
   if (configPre) configPre.textContent = pretty({ network: network.networkName, summary, config });
 

@@ -1,8 +1,9 @@
 # Spield SDK Test Console
 
 A deliberately plain browser app for manually exercising the `@spield/sdk` 0.5 series API against
-Stellar Testnet. It covers every call in the package root; the per-contract clients in
-`@spield/sdk/advanced` are not part of it.
+Stellar Testnet. It covers the series API in the package root (series, quotes, trades, positions,
+the vault, the portfolio) with its own wallet connector. For the `@spield/sdk/wallets` picker and a
+guided tour of every call, see the separate `sdk-testing` playground.
 
 ## Run
 
@@ -53,4 +54,5 @@ account and test-sized values. For testing funds, see the Testnet series section
 pnpm --dir examples/sdk-test-app run build     # tsc --noEmit && vite build
 ```
 
-Both steps resolve `@spield/sdk` from `node_modules`, so they need the 0.5.0 package installed.
+Both steps resolve `@spield/sdk` from `node_modules`, so they need the 0.5.0 package installed:
+publish it first, or install the local build (`npm pack` in the SDK root, then install the tarball).

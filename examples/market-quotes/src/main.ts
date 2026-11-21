@@ -8,6 +8,7 @@
 import { SpieldClient } from '@spield/sdk';
 
 const spield = new SpieldClient();
+await spield.loadSeries(); // adds series launched after this SDK version
 const series = spield.series(process.env.SERIES_ID || undefined);
 const info = await series.getInfo();
 

@@ -1,6 +1,7 @@
+import { ownerOrSigner, signerAddress } from '../internal';
 import { assertNonNegativeAmount, assertPositiveAmount, tokenAmount } from '../amount';
 import { blendDeployment, type BlendSeriesConfig } from '../config';
-import { SpieldSignerError, SpieldValidationError } from '../errors';
+import { SpieldRpcError, SpieldSignerError, SpieldValidationError } from '../errors';
 import type { SpieldSigner } from '../signer';
 import { SCALAR_12, SR_LOSS_DUST, StandardizedReturnClient, fromScalar12 } from '../sr';
 import { SrMarketClient } from '../sr-market';
@@ -97,6 +98,7 @@ export const createBlendSeries = (
       signer: ctx.signer,
       simulationSource: ctx.simulationSource,
       confirmationTimeoutMs: ctx.confirmationTimeoutMs,
+      rpcTimeoutMs: ctx.rpcTimeoutMs,
       confirmationPollIntervalMs: ctx.confirmationPollIntervalMs,
     });
   const sr = new StandardizedReturnClient(deployment, soroban, ctx.signer);
@@ -120,8 +122,8 @@ export const createBlendSeries = (
 
   const requireSigner = async (override?: SpieldSigner): Promise<{ signer: SpieldSigner; owner: string }> => {
     const signer = override ?? ctx.signer;
-    if (!signer) throw new SpieldSignerError('A signer is required for this action. Pass one to SpieldClient or to the call.');
-    return { signer, owner: await signer.getAddress() };
+    const owner = await signerAddress(signer);
+    return { signer: signer!, owner };
   };
 
   const slippageOf = (opts: { slippageBps?: number }) =>
@@ -163,6 +165,10 @@ export const createBlendSeries = (
       // Absent on older binaries: that is "no loss recognized", not a failure.
       vault.getLossFactor().then((v) => ({ ok: true, value: v }) as Settled<bigint | null>),
     ]);
+    // An unreachable RPC fails every read: report that, rather than an empty series that looks healthy.
+    const core: Settled<unknown>[] = [assets, reserves, ptPrice, vaultStats];
+    const rpcDown = core.find((c) => !c.ok && (c as { error: unknown }).error instanceof SpieldRpcError);
+    if (rpcDown && core.every((c) => !c.ok)) throw (rpcDown as { error: unknown }).error;
     const failures: string[] = [];
     const note = (what: string, s: Settled<unknown>) => {
       if (!s.ok) failures.push(`Could not read ${what}: ${reason(s.error)}`);
@@ -336,6 +342,16 @@ export const createBlendSeries = (
     }
   };
 
+  /** Refuse a sale of more PT or YT than the wallet holds, before anything is signed. */
+  const assertHolds = async (contract: string, owner: string, needed: bigint, token: 'PT' | 'YT') => {
+    const held = await assetBalanceOf(contract, owner);
+    if (held < needed) {
+      throw new SpieldValidationError(
+        `The wallet holds ${usdc(held).formatted} ${token}, less than the ${usdc(needed).formatted} ${token} to sell.`,
+      );
+    }
+  };
+
   // ---------------------------------------------------------------- quotes
 
   const noQuote = (what: string) =>
@@ -447,8 +463,9 @@ export const createBlendSeries = (
     },
 
     async getPosition(input = {}): Promise<SeriesPosition> {
-      const owner = input.owner ?? (await ctx.signer?.getAddress());
-      if (!owner) throw new SpieldSignerError('Pass an owner address or configure a signer.');
+      // Validated before any read starts: a bad address must fail as one clear error, not as a
+      // rejection inside a Promise.all that leaves its sibling reads unobserved.
+      const owner = await ownerOrSigner(input.owner, ctx.signer);
       const expired = isExpired();
 
       const [usdcBal, pt, ytBal, missing, lpPos, receipts, srBal] = await Promise.all([
@@ -575,8 +592,17 @@ export const createBlendSeries = (
       const pt = assertPositiveAmount(input.pt, decimals);
       const minUsdcOut = input.minAmountOut === undefined ? undefined : assertNonNegativeAmount(input.minAmountOut, decimals);
       const slippageBps = slippageOf(input);
-      const { signer } = await requireSigner(input.signer);
+      const { signer, owner } = await requireSigner(input.signer);
       assertLive('sell PT on the market');
+      await assertHolds(contracts.pt, owner, pt, 'PT');
+      if (minUsdcOut !== undefined) {
+        const quote = await quoteSellPt({ pt });
+        if (minUsdcOut > quote.amountOut.raw) {
+          throw new SpieldValidationError(
+            `minAmountOut is above the ${quote.amountOut.formatted} USDC the market pays for that PT right now.`,
+          );
+        }
+      }
       return runSteps(
         [{ name: 'sell', run: () => router.sellPt({ ptIn: pt, minUsdcOut, slippageBps, signer }) }],
         input.onProgress,
@@ -652,6 +678,7 @@ export const createBlendSeries = (
       const slippageBps = slippageOf(input);
       const { signer, owner } = await requireSigner(input.signer);
       assertLive('sell YT');
+      await assertHolds(contracts.yieldEngine, owner, yt, 'YT');
 
       const srQuote = await market.quoteSellYt({ ytIn: yt });
       if (!srQuote.available) throw noQuote('that YT sale');

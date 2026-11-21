@@ -2,10 +2,11 @@
  * `@spield/sdk/wallets`: let users connect the Stellar wallet they already have.
  *
  * ```ts
+ * import { SpieldClient } from '@spield/sdk';
  * import { pickWallet, restoreWallet } from '@spield/sdk/wallets';
  *
  * const wallet = (await restoreWallet()) ?? (await pickWallet()); // a ready-made picker dialog
- * if (wallet) spield = new SpieldClient({ signer: wallet });
+ * const spield = new SpieldClient({ signer: wallet ?? undefined });
  * ```
  *
  * Supports Freighter, xBull, LOBSTR, Albedo, Rabet and Hana. Browser only; importing it during

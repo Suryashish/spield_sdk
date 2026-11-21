@@ -9,6 +9,7 @@ export type SeriesContext = {
   simulationSource: string;
   confirmationTimeoutMs?: number;
   confirmationPollIntervalMs?: number;
+  rpcTimeoutMs?: number;
 };
 
 export const seriesAsset = (config: SeriesConfig): SeriesAsset => (config.source === 'blend' ? 'USDC' : 'USTRY');
