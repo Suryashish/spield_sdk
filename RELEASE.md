@@ -1,7 +1,8 @@
 # Release
 
 1. Run `pnpm run test:all` (typecheck, unit and integration tests, build, package check, local e2e).
-   With a funded disposable key, also run the Testnet suites (`pnpm run test:e2e:testnet`).
+   With a funded disposable key, also run the Testnet suites (`pnpm run test:e2e:testnet`). Run the
+   mainnet suite (`pnpm run test:e2e:mainnet`); it is read-only and needs no key.
 2. Run `pnpm build`.
 3. Run `npm pack --dry-run`.
 4. Publish with `npm publish --access public`.
@@ -43,3 +44,24 @@ the server side. Someone holding the key and able to serve the file to a client 
 network position) could add new series ids pointing at their own contracts. They cannot change a
 series the client already ships. Respond by shipping an SDK release that pins only the other key,
 and tell integrators to upgrade.
+
+## Mainnet series
+
+The mainnet list works the same way, with `--network mainnet` on every command:
+
+1. `pnpm run build`.
+2. `SPIELD_E2E_NETWORK=mainnet node scripts/create-e2e-manifest.mjs <deploy_mainnet_seriesN.state> /tmp/s.json mainnet-blend-N "Blend USDC Series N"`.
+3. `node scripts/series-registry.mjs add /tmp/s.json --network mainnet` (updates `registry/mainnet-series.json`).
+4. `node scripts/series-registry.mjs sign --network mainnet` (signs with the `stellar keys` alias
+   `spield_mainnet_series_registry` into `website/frontendnew/public/sdk/mainnet-series.json`).
+5. Deploy the website, then `node scripts/series-registry.mjs verify --network mainnet`.
+6. Add the series to `MAINNET_SERIES` at the next SDK release, and to the mainnet e2e suite's
+   expectations if it changes them (a live series has trading open; the suite assumes matured ones).
+
+The mainnet keys (`MAINNET_REGISTRY_KEYS` in `src/registry.ts`) are separate from the Testnet keys:
+`spield_mainnet_series_registry` (in use) and `spield_mainnet_series_registry_backup` (move it
+offline). A Testnet key, which is used often, can never add a mainnet series. A leaked mainnet key
+is handled as above, with a release that pins only the other one.
+
+Before adding a series, run the mainnet suite's wiring checks against it: every contract must point
+at the others in the entry, and the PT SAC's `name()` must equal `ptAsset.code:ptAsset.issuer`.

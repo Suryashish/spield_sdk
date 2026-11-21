@@ -101,6 +101,9 @@ export const createBlendSeries = (
       confirmationTimeoutMs: ctx.confirmationTimeoutMs,
       rpcTimeoutMs: ctx.rpcTimeoutMs,
       confirmationPollIntervalMs: ctx.confirmationPollIntervalMs,
+      inclusionFee: ctx.inclusionFee,
+      maxInclusionFee: ctx.maxInclusionFee,
+        rpcConcurrency: ctx.rpcConcurrency,
     });
   const sr = new StandardizedReturnClient(deployment, soroban, ctx.signer);
   const engine = new YieldEngineClient(deployment, soroban, ctx.signer);

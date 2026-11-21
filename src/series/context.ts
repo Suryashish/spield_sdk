@@ -10,6 +10,9 @@ export type SeriesContext = {
   confirmationTimeoutMs?: number;
   confirmationPollIntervalMs?: number;
   rpcTimeoutMs?: number;
+  inclusionFee?: number | 'auto';
+  maxInclusionFee?: number;
+  rpcConcurrency?: number;
 };
 
 export const seriesAsset = (config: SeriesConfig): SeriesAsset => (config.source === 'blend' ? 'USDC' : 'USTRY');

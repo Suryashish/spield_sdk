@@ -1,6 +1,6 @@
 /** Connecting, restoring and listing wallets. Re-exported from `@spield/sdk/wallets`. */
 import { Keypair, StrKey, TransactionBuilder } from '@stellar/stellar-sdk';
-import { STELLAR_NETWORK_PASSPHRASES } from '../config';
+import { STELLAR_NETWORK_PASSPHRASES, type SpieldNetwork } from '../config';
 import { SpieldConfigurationError, SpieldSignerError } from '../errors';
 import { errorText } from '../soroban';
 import { walletFailureReason } from '../internal';
@@ -21,7 +21,12 @@ export type WalletInfo = {
 };
 
 export type WalletOptions = {
-  /** The network the wallet must be on. Defaults to Testnet. */
+  /**
+   * The network the wallet must be on: pass the client's network (`mainnet()` / `testnet()`), so the
+   * wallet and the client can never disagree. Defaults to Testnet.
+   */
+  network?: Pick<SpieldNetwork, 'networkPassphrase'>;
+  /** The same, as a passphrase. `network` wins when both are given. */
   networkPassphrase?: string;
   /** Remember the choice so `restoreWallet()` reconnects after a reload. Default `true`. */
   remember?: boolean;
@@ -114,11 +119,26 @@ export async function listWallets(): Promise<WalletInfo[]> {
   );
 }
 
+/** The passphrase the wallet must be on, from the options. */
+const passphraseOf = (options: Omit<WalletOptions, 'remember'>) =>
+  options.network?.networkPassphrase ?? options.networkPassphrase ?? STELLAR_NETWORK_PASSPHRASES.TESTNET;
+
+/** Wallets name mainnet differently (Freighter `PUBLIC`, Rabet `MAINNET`, some `public`). */
+const sameNetwork = (a: string, b: string) => {
+  const norm = (n: string) => {
+    const up = n.trim().toUpperCase();
+    return up === 'MAINNET' || up === 'PUBNET' || up === STELLAR_NETWORK_PASSPHRASES.PUBLIC.toUpperCase()
+      ? 'PUBLIC'
+      : up === STELLAR_NETWORK_PASSPHRASES.TESTNET.toUpperCase() ? 'TESTNET' : up;
+  };
+  return norm(a) === norm(b);
+};
+
 /** Refuse a wallet that reports a different network, with an instruction the user can act on. */
 async function assertNetwork(adapter: WalletAdapter, passphrase: string) {
   const expected = networkName(passphrase);
   const actual = await adapter.getNetwork().catch(() => null);
-  if (actual && actual.toUpperCase() !== expected.toUpperCase()) {
+  if (actual && !sameNetwork(actual, expected)) {
     throw new SpieldSignerError(`${adapter.name} is set to ${actual}. Switch it to ${expected} and try again.`, undefined, 'wrong_network');
   }
 }
@@ -247,7 +267,7 @@ export async function connectWallet(id: WalletId, options: WalletOptions = {}): 
   if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
     throw new SpieldConfigurationError('Browser wallets need a browser page. In Node, sign with KeypairSigner.', undefined, 'browser_required');
   }
-  const passphrase = options.networkPassphrase ?? STELLAR_NETWORK_PASSPHRASES.TESTNET;
+  const passphrase = passphraseOf(options);
   if (!adapter.webBased && !(await withTimeout(adapter.isInstalled(), PROBE_TIMEOUT_MS, false))) {
     throw new SpieldSignerError(`${adapter.name} is not installed in this browser. Get it at ${adapter.installUrl}`, undefined, 'wallet_not_installed');
   }
@@ -282,7 +302,7 @@ export async function restoreWallet(options: Omit<WalletOptions, 'remember'> = {
   if (!adapter) return null;
   const address = await withTimeout(adapter.restore(), PROBE_TIMEOUT_MS * 2, null);
   if (!address || !StrKey.isValidEd25519PublicKey(address)) return null;
-  const passphrase = options.networkPassphrase ?? STELLAR_NETWORK_PASSPHRASES.TESTNET;
+  const passphrase = passphraseOf(options);
   try {
     await assertNetwork(adapter, passphrase);
   } catch {

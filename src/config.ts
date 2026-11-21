@@ -6,14 +6,15 @@ import { validateSeriesConfig } from './registry';
  * A **network** is where you connect (RPC, Horizon, passphrase). A **series** is one Spield
  * deployment with a fixed maturity: its own SR/PT/YT/market contracts for a Blend USDC series, or
  * its own series/market contracts for a USTRY series. Series are short-lived (weeks), so the SDK
- * ships a registry of every known Testnet series and lets you choose one by id.
+ * ships a list of every known series per network (`TESTNET_SERIES`, `MAINNET_SERIES`) and lets you
+ * choose one by id.
  */
 
-export type SpieldNetworkKey = 'testnet' | 'custom';
+export type SpieldNetworkKey = 'testnet' | 'mainnet' | 'custom';
 
 export type SpieldNetwork = {
   key: SpieldNetworkKey;
-  networkName: 'TESTNET' | string;
+  networkName: 'TESTNET' | 'PUBLIC' | string;
   networkPassphrase: string;
   rpcUrl: string;
   horizonUrl: string;
@@ -25,15 +26,45 @@ export const STELLAR_NETWORK_PASSPHRASES = {
   TESTNET: 'Test SDF Network ; September 2015',
 } as const;
 
-/** Stellar Testnet. The SDK ships Testnet series only. */
-export const testnet = (): SpieldNetwork => ({
+/** Override the endpoints of a built-in network, e.g. your own RPC provider. */
+export type NetworkEndpoints = { rpcUrl?: string; horizonUrl?: string };
+
+/** Stellar Testnet. */
+export const testnet = (endpoints: NetworkEndpoints = {}): SpieldNetwork => ({
   key: 'testnet',
   networkName: 'TESTNET',
   networkPassphrase: STELLAR_NETWORK_PASSPHRASES.TESTNET,
-  rpcUrl: 'https://soroban-testnet.stellar.org',
-  horizonUrl: 'https://horizon-testnet.stellar.org',
+  rpcUrl: checkedUrl('testnet', 'rpcUrl', endpoints.rpcUrl) ?? 'https://soroban-testnet.stellar.org',
+  horizonUrl: checkedUrl('testnet', 'horizonUrl', endpoints.horizonUrl) ?? 'https://horizon-testnet.stellar.org',
   explorerUrl: 'https://stellar.expert/explorer/testnet',
 });
+
+/**
+ * The public RPC `mainnet()` uses unless you pass your own. SDF runs no public mainnet RPC; this is
+ * a free community endpoint with browser CORS. For production traffic, pass a provider you have an
+ * agreement with: `mainnet({ rpcUrl })` (see https://developers.stellar.org/docs/data/apis/rpc/providers).
+ */
+export const DEFAULT_MAINNET_RPC_URL = 'https://mainnet.sorobanrpc.com';
+
+/** Stellar mainnet (the Public Global Stellar Network). Real funds: every write spends real XLM. */
+export const mainnet = (endpoints: NetworkEndpoints = {}): SpieldNetwork => ({
+  key: 'mainnet',
+  networkName: 'PUBLIC',
+  networkPassphrase: STELLAR_NETWORK_PASSPHRASES.PUBLIC,
+  rpcUrl: checkedUrl('mainnet', 'rpcUrl', endpoints.rpcUrl) ?? DEFAULT_MAINNET_RPC_URL,
+  horizonUrl: checkedUrl('mainnet', 'horizonUrl', endpoints.horizonUrl) ?? 'https://horizon.stellar.org',
+  explorerUrl: 'https://stellar.expert/explorer/public',
+});
+
+function checkedUrl(fn: string, field: string, value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  try {
+    new URL(value);
+  } catch {
+    throw new SpieldConfigurationError(`${fn}: ${field} must be a full URL (https://...), got ${JSON.stringify(value)}.`);
+  }
+  return value;
+}
 
 /** Point the SDK at another RPC/Horizon (a local quickstart, a private RPC provider). */
 export const customNetwork = (network: Omit<SpieldNetwork, 'key'> & { key?: SpieldNetworkKey }): SpieldNetwork => {
@@ -47,6 +78,14 @@ export const customNetwork = (network: Omit<SpieldNetwork, 'key'> & { key?: Spie
   if (!network.networkPassphrase) throw new SpieldConfigurationError('customNetwork: networkPassphrase is required.');
   return { key: 'custom', ...network };
 };
+
+/** The built-in network a passphrase belongs to, or `undefined` for any other network. */
+export const builtInNetworkKey = (networkPassphrase: string): 'testnet' | 'mainnet' | undefined =>
+  networkPassphrase === STELLAR_NETWORK_PASSPHRASES.TESTNET
+    ? 'testnet'
+    : networkPassphrase === STELLAR_NETWORK_PASSPHRASES.PUBLIC
+      ? 'mainnet'
+      : undefined;
 
 export type SeriesSource = 'blend' | 'ustry';
 
@@ -187,6 +226,58 @@ export const TESTNET_SERIES: readonly SeriesConfig[] = [
     ptAsset: { code: 'SPLDPT7', issuer: 'GDTM2UMJEO6LV5HE2SI56IEWNX5OAF5HV2XNZMVZEDXMMPHZUWXSSLQU' },
   },
 ];
+
+/**
+ * Every Spield series deployed on Stellar mainnet, newest maturity first.
+ *
+ * Both have matured, so they serve exits only: redeem PT (with YT before maturity), claim yield and
+ * redeem fixed-rate vault receipts. LP withdrawal is in `@spield/sdk/advanced` (`SrMarketClient`).
+ * A series launched later is added by the signed hosted list (`MAINNET_REGISTRY_URL`) without an
+ * SDK release. Both PTs use the asset code `SPLDPT` under different issuers: always compare
+ * `code:issuer`, never the code alone.
+ */
+export const MAINNET_SERIES: readonly SeriesConfig[] = [
+  {
+    id: 'mainnet-blend-2',
+    name: 'Blend USDC Series 2',
+    source: 'blend',
+    expiry: 1793056349, // 2026-10-26 23:12:29 UTC
+    contracts: {
+      sr: 'CDTAPBUE2JWXT4F3PTAFQRYTLC6IF4K736ISGIFNLJQBC7AWAHPU6HWM',
+      strategy: 'CDD2HYLUHT2HWI2L2ZMYM4NYPFDZMYDDMYH2V6ZOE32G6KFZMQKKKA24',
+      yieldEngine: 'CAALMLLE4COVQE33RTZOKKFJ3FYEAOONOAGKOUST26P23FE4HX5Q7XZB',
+      market: 'CC7UQOKGYQLYZY4RALIAPBA4IH2TOMEJENQ6OWWIOSTTUDRZ5VYUERIW',
+      vault: 'CA6TSYNLREIBJP37MD6LUPXKXHC6WB5ZK6YD3PTCQUDZ7XDJUD7AN66C',
+      router: 'CASPAY3DKWQQSZORJVEF44576OK3DODYOZQ74R4NLZT2YTVBNTO7RQNW',
+      pt: 'CALAMDCCXSBWPJWOKUH6CHVVQMBPLJBUU4GVPETHY2FLNZGXFI2FNYUB',
+      usdc: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+    },
+    ptAsset: { code: 'SPLDPT', issuer: 'GBBRKYFRHSDUQ3YQRIFR42GZ4OKFMVKCZN7JYFPESVNSRU3WEE4JPI7Q' },
+  },
+  {
+    id: 'mainnet-blend-1',
+    name: 'Blend USDC Series 1',
+    source: 'blend',
+    expiry: 1790809749, // 2026-09-30 23:09:09 UTC
+    contracts: {
+      sr: 'CCOZ2JGQAPLUOG5RVU3TLPGSS7WA356BWCOEWFBJU44DKHDRZTQPABBS',
+      strategy: 'CAJKHGY3J2XSZHI3TFDFMXJ2GDFFUPUPPTUOP6UOBHSY6FW66J6YYBP7',
+      yieldEngine: 'CDILIYN4IXUL5H7PJ4TW3GLZ2U6LIZYX35SNN4BGYZWPIXFLJZEFMRLP',
+      market: 'CDRQJ7EYKTJV3W4BE2U4HIAWSVZB675MHTCBDGCXMKVR5VCURMNSEZ7O',
+      vault: 'CDNRQ4YLW4RA4LB4J4M5S3X4SEXXR3Z6TR7336VKOG3FPX3PBFAMVZ6P',
+      router: 'CB7O72TTK7OISNS53HXTLCZ2EAY2F5KKYBPGI7ADSIX5KMPGVVDXAALN',
+      pt: 'CBGA2TFTSF236VYPI5TVYQ2Z53DKD6LQHIR5DCGKSNIUJ4NAPNBI6VJM',
+      usdc: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+    },
+    ptAsset: { code: 'SPLDPT', issuer: 'GDNSUOHJIWYXX6HC6ZVDJNLSIBLZMLJYBG7NAN2CRUSXOG4FIDAOH5KN' },
+  },
+];
+
+/** The series the SDK ships for a network passphrase: Testnet, mainnet, or none for any other network. */
+export const builtInSeries = (networkPassphrase: string): readonly SeriesConfig[] => {
+  const key = builtInNetworkKey(networkPassphrase);
+  return key === 'testnet' ? TESTNET_SERIES : key === 'mainnet' ? MAINNET_SERIES : [];
+};
 
 /** Describe your own deployment (a fresh series, a local stack) so the client can serve it. */
 export const defineSeries = <T extends SeriesConfig>(config: T): T => {

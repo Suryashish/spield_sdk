@@ -10,7 +10,7 @@ const builds = [
 const WALLET_FUNCTIONS = ['pickWallet', 'connectWallet', 'restoreWallet', 'listWallets'];
 
 const ROOT_FUNCTIONS = [
-  'SpieldClient', 'testnet', 'customNetwork', 'defineSeries',
+  'SpieldClient', 'testnet', 'mainnet', 'customNetwork', 'defineSeries',
   'FreighterSigner', 'KeypairSigner', 'ManualSigner', 'toBaseUnits', 'fromBaseUnits',
   'SpieldSdkError', 'SpieldValidationError', 'SpieldSignerError', 'SpieldContractError',
   'SpieldRpcError', 'SpieldConfigurationError',
@@ -62,6 +62,11 @@ for (const [kind, root, advanced, wallets] of builds) {
   if (new root.SpieldValidationError('x').reason !== 'invalid_input') fail('default error reason is missing');
   if ((await client.loadSeries()).state !== 'disabled') fail('loadSeries() with registry: false must report disabled');
   if (!/^https:\/\//.test(advanced.TESTNET_REGISTRY_URL)) fail('TESTNET_REGISTRY_URL must be https');
+  if (!/^https:\/\//.test(advanced.MAINNET_REGISTRY_URL)) fail('MAINNET_REGISTRY_URL must be https');
+  const main = new root.SpieldClient({ network: root.mainnet(), registry: false });
+  if (main.network.networkPassphrase !== 'Public Global Stellar Network ; September 2015') fail('mainnet() has the wrong passphrase');
+  if (main.listSeries().length !== root.MAINNET_SERIES.length || root.MAINNET_SERIES.length < 1) fail('a mainnet client does not serve MAINNET_SERIES');
+  for (const summary of main.listSeries()) if (typeof main.series(summary.id).redeem !== 'function') fail(`${summary.id} lacks redeem()`);
   const listed = client.listSeries();
   if (listed.length !== root.TESTNET_SERIES.length) fail('listSeries does not cover the registry');
   for (const summary of listed) {

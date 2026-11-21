@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.6.0
+
+Stellar mainnet. The same API, on the public network. Nothing breaks for Testnet users.
+
+### Added
+
+- **`mainnet()`**, a network preset for the public network (passphrase, Horizon, explorer, and the
+  free community RPC `https://mainnet.sorobanrpc.com` by default). `mainnet({ rpcUrl, horizonUrl })`
+  and `testnet({ rpcUrl, horizonUrl })` swap in your own endpoints and keep the network's series.
+- **`MAINNET_SERIES`**: `mainnet-blend-2` (matured 2026-10-26) and `mainnet-blend-1` (matured
+  2026-09-30), both Blend USDC on Circle USDC. They serve exits: redeem, claim, vault receipts,
+  `redeemMatured` and `getPortfolio`; LP withdrawal through `SrMarketClient` in `/advanced`.
+  Checked against chain: every contract's wiring, the PT and USDC asset names, and the expiry on all
+  four contracts match the config, and both configs match the deploy state files byte for byte.
+- **A mainnet hosted series list** at `https://www.spield.live/sdk/mainnet-series.json`, signed by
+  its own two pinned keys (`MAINNET_REGISTRY_KEYS`, separate from Testnet's), loaded by default on a
+  mainnet client. A new mainnet series reaches apps without an SDK release.
+  `scripts/series-registry.mjs` takes `--network mainnet` for `init`, `add`, `sign` and `verify`.
+- **Automatic inclusion fee.** Writes offer the 90th percentile of the network's recent Soroban
+  inclusion fees (at least 100 stroops, at most `maxInclusionFee`, default 0.1 XLM) instead of a
+  fixed 100, which mainnet's 200-stroop floor would have left waiting until expiry. Client options
+  `inclusionFee: 'auto' | number` and `maxInclusionFee`. Trustline transactions follow Horizon's
+  recent fees. A transaction refused as underpriced now says so.
+- **RPC rate-limit handling.** At most `rpcConcurrency` requests (default 4) in flight per RPC URL,
+  shared by every client in the process, and a request refused with HTTP 429 or 503 is retried up to
+  three times after a pause, honouring `Retry-After`. The free mainnet RPC refused most of a
+  portfolio read without this.
+- **Wallets take the client's network**: `pickWallet({ network })`, `connectWallet(id, { network })`,
+  `restoreWallet({ network })`. Mainnet is recognised under each wallet's name for it (`PUBLIC`,
+  `MAINNET`, `public`).
+- `pnpm run test:e2e:mainnet`: a read-only mainnet suite (wiring, state, real holders' redeem, claim
+  and LP withdrawal simulated, and the full build of a mainnet transaction up to a signer that
+  refuses). Nothing is signed or sent. `SPIELD_MAINNET_RPC_URL` points it at your own RPC.
+- `/advanced`: `MAINNET_REGISTRY_URL`, `MAINNET_REGISTRY_KEYS`, `defaultRegistryFor`,
+  `builtInSeries`, `MIN_INCLUSION_FEE`, `DEFAULT_MAX_INCLUSION_FEE`, `DEFAULT_RPC_CONCURRENCY`.
+- `create-e2e-manifest.mjs` takes `SPIELD_E2E_NETWORK=testnet|mainnet`.
+
+### Changed
+
+- **A client refuses another network's series.** A mainnet client given a Testnet series (by id or
+  by contract address) throws `SpieldConfigurationError` with `reason: 'wrong_network'`, and the
+  reverse; a hosted-list entry from the other network is skipped. A `testnet`/`mainnet` network
+  whose passphrase was edited to the other network's throws.
+- **A custom network starts with no series.** It used to get the Testnet list, whose contracts do not
+  exist on any other network. Pass `series` for your own deployment.
+- Unfunded-account messages mention Friendbot only on Testnet.
+
+
 ## 0.5.0
 
 A curated API. Pick a series, then use the same verbs on every one. This is a breaking release for

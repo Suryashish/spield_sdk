@@ -1,16 +1,18 @@
 /**
- * @spield/sdk: fixed-rate and yield trading on Spield, Stellar Testnet.
+ * @spield/sdk: fixed-rate and yield trading on Spield, on Stellar mainnet and Testnet.
  *
- * Start with `new SpieldClient()`, pick a series with `listSeries()` / `series(id)`, then use the
- * series' verbs. Per-contract clients live in `@spield/sdk/advanced`.
+ * Start with `new SpieldClient()` (Testnet) or `new SpieldClient({ network: mainnet() })`, pick a
+ * series with `listSeries()` / `series(id)`, then use the series' verbs. Per-contract clients live in
+ * `@spield/sdk/advanced`.
  */
 export { SpieldClient } from './client';
 export type { AllSeriesInfo, ListSeriesFilter, Portfolio, RedeemMaturedResult, RedeemMaturedStep, SeriesReadError, SpieldClientOptions } from './client';
 export type { SeriesRegistryOptions, SeriesRegistryStatus } from './registry';
 
-export { TESTNET_SERIES, customNetwork, defineSeries, testnet } from './config';
+export { DEFAULT_MAINNET_RPC_URL, MAINNET_SERIES, TESTNET_SERIES, customNetwork, defineSeries, mainnet, testnet } from './config';
 export type {
   BlendSeriesConfig,
+  NetworkEndpoints,
   SeriesConfig,
   SeriesSource,
   SpieldNetwork,

@@ -1,6 +1,15 @@
 import { errorText, ownerOrSigner, pinSigner, signerAddress } from './internal';
 import { tokenAmount } from './amount';
-import { TESTNET_SERIES, testnet, type SeriesConfig, type SeriesSource, type SpieldNetwork } from './config';
+import {
+  MAINNET_SERIES,
+  TESTNET_SERIES,
+  builtInNetworkKey,
+  builtInSeries,
+  testnet,
+  type SeriesConfig,
+  type SeriesSource,
+  type SpieldNetwork,
+} from './config';
 import { SpieldConfigurationError, SpieldSdkError, SpieldSignerError, SpieldValidationError, type SpieldErrorReason } from './errors';
 import {
   fetchSeriesRegistry,
@@ -27,13 +36,14 @@ import { DEFAULT_SIMULATION_SOURCE } from './soroban';
 import type { TokenAmount } from './types';
 
 export type SpieldClientOptions = {
-  /** Defaults to `testnet()`. */
+  /** `testnet()` (the default) or `mainnet()`, or `customNetwork(...)`. */
   network?: SpieldNetwork;
   /** Needed for writes. Reads work without one. */
   signer?: SpieldSigner;
   /**
-   * Series to serve. Defaults to every known Testnet series (`TESTNET_SERIES`). Pass your own list
-   * (built with `defineSeries`) to add a new deployment or to restrict the client to a few.
+   * Series to serve. Defaults to every known series on the client's network (`TESTNET_SERIES` or
+   * `MAINNET_SERIES`; none on any other network). Pass your own list (built with `defineSeries`) to
+   * add a new deployment or to restrict the client to a few.
    */
   series?: readonly SeriesConfig[];
   /**
@@ -44,8 +54,9 @@ export type SpieldClientOptions = {
   defaultSeries?: string;
   /**
    * The hosted, signed series list that adds series launched after this SDK version. On by default
-   * for Testnet; the client starts loading it as soon as it is created (see `loadSeries()`). Off when
-   * you pass your own `series` or a custom network, unless you set this. `false` turns it off.
+   * for Testnet and mainnet (each network has its own list and signing keys); the client starts
+   * loading it as soon as it is created (see `loadSeries()`). Off when you pass your own `series` or
+   * a custom network, unless you set this. `false` turns it off.
    */
   registry?: SeriesRegistryOptions | false;
   /** Account used as the source for read-only simulations. */
@@ -56,6 +67,20 @@ export type SpieldClientOptions = {
   confirmationPollIntervalMs?: number;
   /** Deadline for each RPC call, so an unresponsive RPC fails with SpieldRpcError. Defaults to 30 seconds. */
   rpcTimeoutMs?: number;
+  /**
+   * Inclusion fee (stroops) offered for each write, on top of the resource fee simulation sets.
+   * `'auto'` (the default) reads the network's recent Soroban fees and offers their 90th
+   * percentile, at least 100, so a write is not starved when the network is busy. A number fixes it.
+   */
+  inclusionFee?: number | 'auto';
+  /** Upper bound for the `'auto'` inclusion fee, in stroops. Defaults to 1,000,000 (0.1 XLM). */
+  maxInclusionFee?: number;
+  /**
+   * Most RPC requests in flight at once per RPC URL (shared across clients in the process). Public
+   * mainnet RPCs rate-limit bursts; requests they refuse with 429 are retried after a pause.
+   * Defaults to 4. Raise it for a private RPC.
+   */
+  rpcConcurrency?: number;
 };
 
 export type ListSeriesFilter = {
@@ -117,7 +142,7 @@ const STOP_REASONS: ReadonlySet<SpieldErrorReason> = new Set(['wallet_rejected',
  * ```ts
  * const spield = new SpieldClient({ signer });
  * spield.listSeries({ status: 'live' });          // pick one
- * const s = spield.series('testnet-blend-3');
+ * const s = spield.series('testnet-blend-3');      // or new SpieldClient({ network: mainnet(), signer })
  * await s.getInfo();                               // implied APY, liquidity, what's possible
  * await s.buyPt({ amount: '100' });                // lock a fixed rate
  * ```
@@ -142,16 +167,23 @@ export class SpieldClient {
 
   constructor(options: SpieldClientOptions = {}) {
     this.network = options.network ?? testnet();
-    this.configs = [...(options.series ?? TESTNET_SERIES)];
+    if (this.network.key === 'testnet' || this.network.key === 'mainnet') {
+      // A preset edited by hand (or a stale spread) must not pair one network's name with another's passphrase.
+      if (builtInNetworkKey(this.network.networkPassphrase) !== this.network.key) {
+        throw new SpieldConfigurationError(`network.key is "${this.network.key}" but networkPassphrase is "${this.network.networkPassphrase}". Use ${this.network.key}() or customNetwork().`);
+      }
+    }
+    this.configs = [...(options.series ?? builtInSeries(this.network.networkPassphrase))];
     const ids = new Set<string>();
     for (const c of this.configs) {
       if (ids.has(c.id)) throw new SpieldConfigurationError(`Duplicate series id "${c.id}".`);
       ids.add(c.id);
+      assertSeriesOnNetwork(c, this.network);
     }
     this.ownIds = ids;
     const registryOn = options.registry === false
       ? false
-      : options.registry !== undefined || (!options.series && this.network.key === 'testnet');
+      : options.registry !== undefined || (!options.series && (this.network.key === 'testnet' || this.network.key === 'mainnet'));
     this.registry = registryOn ? (options.registry || {}) : null;
     // With the hosted list on, the default may be a series it adds, so the check waits for `series()`.
     if (options.defaultSeries && !ids.has(options.defaultSeries) && !this.registry) {
@@ -165,6 +197,9 @@ export class SpieldClient {
       confirmationTimeoutMs: options.confirmationTimeoutMs,
       rpcTimeoutMs: options.rpcTimeoutMs,
       confirmationPollIntervalMs: options.confirmationPollIntervalMs,
+      inclusionFee: options.inclusionFee,
+      maxInclusionFee: options.maxInclusionFee,
+      rpcConcurrency: options.rpcConcurrency,
     };
     if (this.registry) void this.loadSeries();
   }
@@ -211,6 +246,12 @@ export class SpieldClient {
           config = validateSeriesConfig(raw);
         } catch (e) {
           skipped.push({ id: typeof rawId === 'string' ? rawId : '(no id)', reason: (e as Error).message });
+          continue;
+        }
+        try {
+          assertSeriesOnNetwork(config, this.network);
+        } catch (e) {
+          skipped.push({ id: config.id, reason: (e as Error).message });
           continue;
         }
         const at = this.configs.findIndex((c) => c.id === config.id);
@@ -410,6 +451,28 @@ const readError = (seriesId: string, err: unknown): SeriesReadError => ({
 });
 
 const RETRY_FAILED_LOAD_MS = 30_000;
+
+/** The contract that identifies a series: SR for Blend, the series contract for USTRY. */
+const anchorOf = (c: SeriesConfig) => (c.source === 'blend' ? c.contracts.sr : c.contracts.series);
+
+/**
+ * Refuse a built-in series of one network on a client for another: its contract ids do not exist
+ * there, so every call would fail with a confusing "contract not found".
+ */
+function assertSeriesOnNetwork(config: SeriesConfig, network: SpieldNetwork) {
+  const own = builtInNetworkKey(network.networkPassphrase);
+  for (const [key, list] of [['testnet', TESTNET_SERIES], ['mainnet', MAINNET_SERIES]] as const) {
+    if (key === own) continue;
+    const match = list.find((s) => s.id === config.id || anchorOf(s) === anchorOf(config));
+    if (match) {
+      throw new SpieldConfigurationError(
+        `Series "${config.id}" is a ${key === 'mainnet' ? 'mainnet' : 'Testnet'} series, but this client is on ${network.networkName}. Use ${key}() as the network.`,
+        undefined,
+        'wrong_network',
+      );
+    }
+  }
+}
 
 /** `canonical` of an entry as the hosted list would describe it (unknown fields dropped). */
 function normalized(config: SeriesConfig): string {

@@ -1,4 +1,5 @@
-import { Asset, BASE_FEE, Horizon, Operation, TransactionBuilder } from '@stellar/stellar-sdk';
+import { Asset, Horizon, Operation, TransactionBuilder } from '@stellar/stellar-sdk';
+import { classicFee } from './trustline';
 import type { SpieldNetworkConfig } from './config';
 import { explorerTx } from './config';
 import { SpieldSignerError } from './errors';
@@ -15,7 +16,7 @@ export class HorizonClient {
   readonly horizon: Horizon.Server;
 
   constructor(private readonly network: SpieldNetworkConfig) {
-    this.horizon = new Horizon.Server(network.horizonUrl);
+    this.horizon = new Horizon.Server(network.horizonUrl, { allowHttp: network.horizonUrl.startsWith('http://') });
   }
 
   async getPtTrustline(address: string): Promise<PtTrustlineStatus> {
@@ -42,7 +43,7 @@ export class HorizonClient {
     const { code, issuer } = this.network.assets.pt;
     const account = await this.horizon.loadAccount(address);
     const tx = new TransactionBuilder(account, {
-      fee: BASE_FEE,
+      fee: await classicFee(this.horizon),
       networkPassphrase: this.network.networkPassphrase,
     })
       .addOperation(Operation.changeTrust({ asset: new Asset(code, issuer) }))

@@ -10,11 +10,11 @@ import {
   StrKey,
   xdr,
 } from '@stellar/stellar-sdk';
-import { explorerTx, type SpieldNetwork, type SpieldNetworkConfig } from './config';
+import { STELLAR_NETWORK_PASSPHRASES, explorerTx, type SpieldNetwork, type SpieldNetworkConfig } from './config';
 import { errorText, signerAddress, walletFailureReason } from './internal';
 import { PREVIEW_SIGNER } from './series/preview-marker';
 import { blendClassifier, type ContractFailure, type ContractFailureClassifier } from './error-reasons';
-import { SpieldContractError, SpieldRpcError, SpieldSdkError, SpieldSignerError } from './errors';
+import { SpieldConfigurationError, SpieldContractError, SpieldRpcError, SpieldSdkError, SpieldSignerError } from './errors';
 import type { SpieldSigner } from './signer';
 import type { TransactionResult } from './types';
 
@@ -33,7 +33,71 @@ export type SorobanContext = {
   rpcTimeoutMs?: number;
   /** Maps a contract failure to an error reason. Defaults to the Blend-stack tables. */
   classifyError?: ContractFailureClassifier;
+  /**
+   * Inclusion fee in stroops for writes, on top of the resource fee simulation sets. `'auto'` (the
+   * default) offers the 90th percentile of recent Soroban inclusion fees (`getFeeStats`), at least
+   * 100 and at most `maxInclusionFee`. A number is used as given.
+   */
+  inclusionFee?: number | 'auto';
+  /** Cap for the `'auto'` inclusion fee, in stroops. Defaults to 1,000,000 (0.1 XLM). */
+  maxInclusionFee?: number;
+  /**
+   * Most RPC requests in flight at once to this RPC URL, shared by every client in the process.
+   * Public mainnet RPCs rate-limit bursts (HTTP 429). Defaults to 4.
+   */
+  rpcConcurrency?: number;
 };
+
+export const DEFAULT_RPC_CONCURRENCY = 4;
+/** Waits before retrying a request the RPC refused with 429 or 503 (it was not processed). */
+const RATE_LIMIT_DELAYS_MS = [1_000, 2_000, 4_000];
+const MAX_RETRY_AFTER_MS = 10_000;
+
+/** One queue per RPC URL, so every series client in the process shares the RPC's limit. */
+const limiters = new Map<string, { active: number; waiting: (() => void)[] }>();
+
+async function withSlot<T>(url: string, concurrency: number, work: () => Promise<T>): Promise<T> {
+  let lane = limiters.get(url);
+  if (!lane) {
+    lane = { active: 0, waiting: [] };
+    limiters.set(url, lane);
+  }
+  if (lane.active >= concurrency) await new Promise<void>((resolve) => lane!.waiting.push(resolve));
+  lane.active += 1;
+  try {
+    return await work();
+  } finally {
+    lane.active -= 1;
+    lane.waiting.shift()?.();
+  }
+}
+
+/** HTTP status of a failed RPC request, when the transport exposes one. */
+const httpStatus = (err: unknown): number | undefined => {
+  const status = (err as { response?: { status?: unknown } })?.response?.status;
+  if (typeof status === 'number') return status;
+  const m = /status code (\d{3})/.exec(errorText(err));
+  return m ? Number(m[1]) : undefined;
+};
+
+/** `Retry-After` in ms (seconds form only), capped, or undefined. */
+const retryAfterMs = (err: unknown): number | undefined => {
+  const headers = (err as { response?: { headers?: Record<string, unknown> & { get?: (k: string) => unknown } } })?.response?.headers;
+  const raw = typeof headers?.get === 'function' ? headers.get('retry-after') : headers?.['retry-after'];
+  const secs = Number(raw);
+  return Number.isFinite(secs) && secs >= 0 ? Math.min(secs * 1000, MAX_RETRY_AFTER_MS) : undefined;
+};
+
+/** The protocol minimum inclusion fee, in stroops. */
+export const MIN_INCLUSION_FEE = 100;
+/** Default cap for the automatic inclusion fee: 0.1 XLM. */
+export const DEFAULT_MAX_INCLUSION_FEE = 1_000_000;
+/** Offered when fee stats cannot be read: 10x the floor, still a tiny amount (0.0001 XLM). */
+const FALLBACK_INCLUSION_FEE = 1_000;
+/** Fee stats move slowly; one read covers the writes of the next half minute. */
+const FEE_STATS_TTL_MS = 30_000;
+
+const TESTNET_PASSPHRASE = STELLAR_NETWORK_PASSPHRASES.TESTNET;
 
 /** An RPC that accepts the connection and never answers must not hang a call forever. */
 export const DEFAULT_RPC_TIMEOUT_MS = 30_000;
@@ -61,6 +125,7 @@ export const toNum = (v: unknown): number => Number(toBig(v));
 
 export class SorobanClient {
   readonly server: rpc.Server;
+  private feeCache?: { fee: string; at: number };
 
   constructor(private readonly context: SorobanContext) {
     this.server = createRpcServer(context.network);
@@ -115,7 +180,7 @@ export class SorobanClient {
     const delays = [250, 750];
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await this.server.simulateTransaction(tx);
+        return await this.rpcCall(() => this.server.simulateTransaction(tx));
       } catch (err) {
         if (err instanceof TypeError || attempt >= delays.length) throw err;
         await sleep(delays[attempt]);
@@ -155,7 +220,7 @@ export class SorobanClient {
         .addOperation(new Contract(contractId).call(method, ...args))
         .setTimeout(30)
         .build();
-      const sim = await this.server.simulateTransaction(tx);
+      const sim = await this.rpcCall(() => this.server.simulateTransaction(tx));
       if (rpc.Api.isSimulationError(sim)) return null;
       const retval = sim.result?.retval;
       if (!retval) return null;
@@ -178,17 +243,17 @@ export class SorobanClient {
     const contract = new Contract(contractId);
     let sourceAccount: Awaited<ReturnType<rpc.Server['getAccount']>>;
     try {
-      sourceAccount = await this.bounded(this.server.getAccount(walletAddress), method);
+      sourceAccount = await this.bounded(this.rpcCall(() => this.server.getAccount(walletAddress)), method);
     } catch (err) {
       if (err instanceof SpieldRpcError && /did not answer/.test(err.message)) throw err;
       throw new SpieldRpcError(
-        `Could not load account ${walletAddress}. It may not be funded yet (on Testnet, use Friendbot).`,
+        `Could not load account ${walletAddress}. It may not be funded yet${this.context.network.networkPassphrase === TESTNET_PASSPHRASE ? ' (on Testnet, use Friendbot)' : ' (send it at least 1 XLM to create it)'}.`,
         err,
         /not found|404/i.test(errorText(err)) ? 'unfunded_account' : 'rpc_unavailable',
       );
     }
     const built = new TransactionBuilder(sourceAccount, {
-      fee: BASE_FEE,
+      fee: await this.inclusionFee(),
       networkPassphrase: this.context.network.networkPassphrase,
     })
       .addOperation(contract.call(method, ...args))
@@ -197,7 +262,7 @@ export class SorobanClient {
 
     let sim: Awaited<ReturnType<rpc.Server['simulateTransaction']>>;
     try {
-      sim = await this.bounded(this.server.simulateTransaction(built), method);
+      sim = await this.bounded(this.rpcCall(() => this.server.simulateTransaction(built)), method);
     } catch (err) {
       if (err instanceof SpieldRpcError) throw err;
       throw new SpieldRpcError(`${method}: the RPC at ${this.context.network.rpcUrl} failed to simulate: ${errorText(err)}`, err);
@@ -221,7 +286,7 @@ export class SorobanClient {
     }
     let sent: Awaited<ReturnType<rpc.Server['sendTransaction']>>;
     try {
-      sent = await this.bounded(this.server.sendTransaction(signed), method);
+      sent = await this.bounded(this.rpcCall(() => this.server.sendTransaction(signed)), method);
     } catch (err) {
       // The node may have accepted it before the connection failed, so the outcome is unknown:
       // resubmitting blindly could run the action twice.
@@ -233,7 +298,20 @@ export class SorobanClient {
     }
     if (sent.status === 'ERROR') {
       // The network refused it (bad sequence, fee, auth or reserve): resubmitting the same one cannot work.
-      throw new SpieldRpcError(`The network rejected the ${method} transaction: ${errorText(sent.errorResult, 'no reason given')}.`, sent.errorResult, 'submit_failed');
+      let code = '';
+      try {
+        code = sent.errorResult?.result().switch().name ?? '';
+      } catch {
+        // an unreadable result still reports the generic message
+      }
+      if (code === 'txInsufficientFee') {
+        throw new SpieldRpcError(
+          `The network rejected the ${method} transaction because its fee was below what the network is charging right now. Nothing happened; try again, or raise the client's inclusionFee.`,
+          sent.errorResult,
+          'submit_failed',
+        );
+      }
+      throw new SpieldRpcError(`The network rejected the ${method} transaction: ${code || errorText(sent.errorResult, 'no reason given')}.`, sent.errorResult, 'submit_failed');
     }
     if (sent.status === 'TRY_AGAIN_LATER') {
       // The RPC did not accept it, so nothing will settle: safe to retry the action.
@@ -242,6 +320,54 @@ export class SorobanClient {
     // PENDING and DUPLICATE both mean the network has the transaction: wait for its result.
 
     return this.waitForConfirmation(sent.hash, method, walletAddress);
+  }
+
+  /**
+   * Every RPC request goes through here: at most `rpcConcurrency` in flight per RPC URL, and a
+   * request the RPC refused for load (429 Too Many Requests, 503) is retried after a pause. Those
+   * statuses mean the request was not processed, so retrying is safe even for sendTransaction (a
+   * signed transaction can only ever apply once).
+   */
+  private async rpcCall<T>(work: () => Promise<T>): Promise<T> {
+    const concurrency = Math.max(1, Math.floor(this.context.rpcConcurrency ?? DEFAULT_RPC_CONCURRENCY));
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await withSlot(this.context.network.rpcUrl, concurrency, work);
+      } catch (err) {
+        const status = httpStatus(err);
+        if ((status !== 429 && status !== 503) || attempt >= RATE_LIMIT_DELAYS_MS.length) throw err;
+        await sleep(retryAfterMs(err) ?? RATE_LIMIT_DELAYS_MS[attempt] + Math.floor(Math.random() * 250));
+      }
+    }
+  }
+
+  /**
+   * The inclusion fee to offer, in stroops, as a string for TransactionBuilder. Mainnet's floor is
+   * often above the 100-stroop minimum (200 at every percentile on 2026-11-22), and a transaction
+   * offering less waits in the queue until it expires, so `'auto'` follows the network's own recent
+   * fees. Never throws: unreadable fee stats fall back to a small fixed fee.
+   */
+  async inclusionFee(): Promise<string> {
+    const fixed = this.context.inclusionFee;
+    if (typeof fixed === 'number') {
+      if (!Number.isSafeInteger(fixed) || fixed < MIN_INCLUSION_FEE) {
+        throw new SpieldConfigurationError(`inclusionFee must be a whole number of stroops, at least ${MIN_INCLUSION_FEE}; got ${fixed}.`);
+      }
+      return String(fixed);
+    }
+    const cap = Math.max(MIN_INCLUSION_FEE, positiveMs(this.context.maxInclusionFee, DEFAULT_MAX_INCLUSION_FEE));
+    if (this.feeCache && Date.now() - this.feeCache.at < FEE_STATS_TTL_MS) return this.feeCache.fee;
+    let fee: number;
+    try {
+      const stats = await this.bounded(this.rpcCall(() => this.server.getFeeStats()), 'getFeeStats');
+      const p90 = Number(stats.sorobanInclusionFee?.p90);
+      fee = Number.isFinite(p90) && p90 > 0 ? p90 : FALLBACK_INCLUSION_FEE;
+    } catch {
+      return String(Math.min(cap, FALLBACK_INCLUSION_FEE));
+    }
+    const chosen = String(Math.min(cap, Math.max(MIN_INCLUSION_FEE, Math.ceil(fee))));
+    this.feeCache = { fee: chosen, at: Date.now() };
+    return chosen;
   }
 
   /**
@@ -260,7 +386,7 @@ export class SorobanClient {
     const deadline = Date.now() + NEW_LEDGER_WAIT_MS;
     while (Date.now() < deadline) {
       try {
-        if ((await this.bounded(this.server.getLatestLedger(), 'getLatestLedger')).sequence > last) return;
+        if ((await this.bounded(this.rpcCall(() => this.server.getLatestLedger()), 'getLatestLedger')).sequence > last) return;
       } catch {
         return; // RPC trouble surfaces on the real call; never block on this check
       }
@@ -337,7 +463,7 @@ export class SorobanClient {
 
     do {
       try {
-        const result = await this.bounded(this.server.getTransaction(hash), 'getTransaction');
+        const result = await this.bounded(this.rpcCall(() => this.server.getTransaction(hash)), 'getTransaction');
         if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) {
           if (result.ledger) lastConfirmedLedger.set(account, result.ledger);
           return { hash, status: 'success', explorerUrl: explorerTx(this.context.network, hash) };

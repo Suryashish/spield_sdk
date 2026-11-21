@@ -5,6 +5,7 @@
 //   node scripts/create-e2e-manifest.mjs <deploy.state> <output.json> [series-id] [series-name]
 //
 // Network fields come from SPIELD_E2E_* env vars and default to a local quickstart.
+// SPIELD_E2E_NETWORK=testnet or =mainnet fills in that network's public endpoints instead.
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
@@ -23,14 +24,35 @@ const required = ['SAVED_EXPIRY', 'SR', 'STRATEGY', 'YIELD', 'SRMARKET', 'SRVAUL
 for (const key of required) if (!values[key]) throw new Error(`Deployment state is missing ${key}.`);
 const [code, issuer] = values.PT_ASSET_ID.split(':');
 
+const PRESETS = {
+  testnet: {
+    key: 'testnet',
+    networkName: 'TESTNET',
+    networkPassphrase: 'Test SDF Network ; September 2015',
+    rpcUrl: 'https://soroban-testnet.stellar.org',
+    horizonUrl: 'https://horizon-testnet.stellar.org',
+    explorerUrl: 'https://stellar.expert/explorer/testnet',
+  },
+  mainnet: {
+    key: 'mainnet',
+    networkName: 'PUBLIC',
+    networkPassphrase: 'Public Global Stellar Network ; September 2015',
+    rpcUrl: 'https://mainnet.sorobanrpc.com',
+    horizonUrl: 'https://horizon.stellar.org',
+    explorerUrl: 'https://stellar.expert/explorer/public',
+  },
+};
+const preset = process.env.SPIELD_E2E_NETWORK ? PRESETS[process.env.SPIELD_E2E_NETWORK] : undefined;
+if (process.env.SPIELD_E2E_NETWORK && !preset) throw new Error('SPIELD_E2E_NETWORK must be testnet or mainnet.');
+
 const manifest = {
   network: {
-    key: 'custom',
-    networkName: process.env.SPIELD_E2E_NETWORK_NAME ?? 'LOCAL',
-    networkPassphrase: process.env.SPIELD_E2E_NETWORK_PASSPHRASE ?? 'Standalone Network ; February 2017',
-    rpcUrl: process.env.SPIELD_E2E_RPC_URL ?? 'http://localhost:8000/soroban/rpc',
-    horizonUrl: process.env.SPIELD_E2E_HORIZON_URL ?? 'http://localhost:8000',
-    explorerUrl: process.env.SPIELD_E2E_EXPLORER_URL ?? 'http://localhost:8000',
+    key: preset?.key ?? 'custom',
+    networkName: process.env.SPIELD_E2E_NETWORK_NAME ?? preset?.networkName ?? 'LOCAL',
+    networkPassphrase: process.env.SPIELD_E2E_NETWORK_PASSPHRASE ?? preset?.networkPassphrase ?? 'Standalone Network ; February 2017',
+    rpcUrl: process.env.SPIELD_E2E_RPC_URL ?? preset?.rpcUrl ?? 'http://localhost:8000/soroban/rpc',
+    horizonUrl: process.env.SPIELD_E2E_HORIZON_URL ?? preset?.horizonUrl ?? 'http://localhost:8000',
+    explorerUrl: process.env.SPIELD_E2E_EXPLORER_URL ?? preset?.explorerUrl ?? 'http://localhost:8000',
   },
   series: {
     id,

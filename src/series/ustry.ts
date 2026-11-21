@@ -143,6 +143,9 @@ class UstrySeriesHandle implements UstrySeries {
         confirmationTimeoutMs: ctx.confirmationTimeoutMs,
         rpcTimeoutMs: ctx.rpcTimeoutMs,
         confirmationPollIntervalMs: ctx.confirmationPollIntervalMs,
+        inclusionFee: ctx.inclusionFee,
+        maxInclusionFee: ctx.maxInclusionFee,
+        rpcConcurrency: ctx.rpcConcurrency,
       });
     this.decimals = config.decimals ?? 7;
     this.series = new UstrySeriesClient(config, this.soroban, ctx.signer);

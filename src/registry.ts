@@ -1,5 +1,5 @@
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
-import type { BlendSeriesConfig, SeriesConfig, UstrySeriesConfig } from './config';
+import { builtInNetworkKey, type BlendSeriesConfig, type SeriesConfig, type UstrySeriesConfig } from './config';
 
 /**
  * The hosted series list. Spield publishes every series here as it deploys, so a client picks up a
@@ -17,6 +17,30 @@ export const TESTNET_REGISTRY_KEYS: readonly string[] = [
   'GAW52VU4TT7UMYBNM73LYBU6HSKHBAYRTKPNI75QFRGBEVANRDLC4K76',
 ];
 
+/** The hosted mainnet series list. Same format as Testnet's, signed by separate keys. */
+export const MAINNET_REGISTRY_URL = 'https://www.spield.live/sdk/mainnet-series.json';
+
+/**
+ * The keys that may sign the mainnet list (in use, then offline backup). Deliberately not the
+ * Testnet keys: a Testnet signing key is used often and could leak, and must never be able to add a
+ * mainnet series.
+ */
+export const MAINNET_REGISTRY_KEYS: readonly string[] = [
+  'GCH7N5NMZBYLFO7WPDM5Z2FO2Y2BTF3JM3C2FN236YSNI67NRNR3WH3N',
+  'GB6TRSD55PLMCXQGMYGGX5FEE6XDIBRQBY6FZAJFN3ZIAKQZOT7K776F',
+];
+
+/**
+ * The default hosted list (URL and pinned keys) for a network passphrase, or `undefined` for a
+ * network Spield publishes no list for.
+ */
+export const defaultRegistryFor = (networkPassphrase: string): { url: string; publicKeys: readonly string[] } | undefined => {
+  const key = builtInNetworkKey(networkPassphrase);
+  if (key === 'testnet') return { url: TESTNET_REGISTRY_URL, publicKeys: TESTNET_REGISTRY_KEYS };
+  if (key === 'mainnet') return { url: MAINNET_REGISTRY_URL, publicKeys: MAINNET_REGISTRY_KEYS };
+  return undefined;
+};
+
 export const REGISTRY_FORMAT = 'spield-series-registry';
 const REGISTRY_VERSION = 1;
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -25,9 +49,16 @@ const MAX_BYTES = 1_000_000;
 
 /** Where to load the hosted series list from. Pass `registry: false` to the client to turn it off. */
 export type SeriesRegistryOptions = {
-  /** Defaults to `TESTNET_REGISTRY_URL`. Must be https (http is allowed only for localhost). */
+  /**
+   * Defaults to the network's list: `TESTNET_REGISTRY_URL` or `MAINNET_REGISTRY_URL`. Required on
+   * any other network. Must be https (http is allowed only for localhost).
+   */
   url?: string;
-  /** The Stellar public key(s) (G...) allowed to sign the list. Defaults to `TESTNET_REGISTRY_KEYS`. */
+  /**
+   * The Stellar public key(s) (G...) allowed to sign the list. Defaults to the network's pinned keys
+   * (`TESTNET_REGISTRY_KEYS` or `MAINNET_REGISTRY_KEYS`), so a custom `url` without keys must serve a
+   * list Spield signed (a mirror). Required on a network Spield publishes no list for.
+   */
   publicKey?: string | readonly string[];
   /** Give up after this long and keep the built-in list. Default 5000 ms. */
   timeoutMs?: number;
@@ -187,8 +218,13 @@ function checkUrl(url: string) {
 
 /** Downloads and verifies the hosted list. Throws on any failure; the client catches and falls back. */
 export async function fetchSeriesRegistry(options: SeriesRegistryOptions, networkPassphrase: string): Promise<SeriesRegistryPayload> {
-  const url = checkUrl(options.url ?? TESTNET_REGISTRY_URL);
-  const raw = options.publicKey ?? TESTNET_REGISTRY_KEYS;
+  const defaults = defaultRegistryFor(networkPassphrase);
+  if (!defaults && (!options.url || !options.publicKey)) {
+    fail('Spield publishes no series list for this network; pass registry.url and registry.publicKey');
+  }
+  // A custom url without keys is a mirror of Spield's list, still checked against Spield's keys.
+  const url = checkUrl(options.url ?? defaults!.url);
+  const raw = options.publicKey ?? defaults!.publicKeys;
   const keys = typeof raw === 'string' ? [raw] : raw;
   if (keys.length === 0 || !keys.every((k) => StrKey.isValidEd25519PublicKey(k))) {
     fail('registry publicKey must be Stellar account keys (G...)');

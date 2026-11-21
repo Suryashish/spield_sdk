@@ -1,5 +1,5 @@
 import { Asset, BASE_FEE, Horizon, Operation, TransactionBuilder } from '@stellar/stellar-sdk';
-import { explorerTx, type SpieldNetwork } from './config';
+import { STELLAR_NETWORK_PASSPHRASES, explorerTx, type SpieldNetwork } from './config';
 import { SpieldRpcError, SpieldSignerError } from './errors';
 import type { SpieldSigner } from './signer';
 import { signWith } from './soroban';
@@ -15,6 +15,21 @@ const horizonFor = (network: Pick<SpieldNetwork, 'horizonUrl'>) => {
     servers.set(network.horizonUrl, server);
   }
   return server;
+};
+
+/**
+ * Fee per operation for a classic transaction: the 90th percentile Horizon reports was charged
+ * recently, at least the 100-stroop minimum and at most 0.01 XLM. Never throws.
+ */
+export const classicFee = async (server: Horizon.Server): Promise<string> => {
+  try {
+    const stats = await server.feeStats();
+    const p90 = Number(stats.fee_charged?.p90);
+    if (Number.isFinite(p90) && p90 > 0) return String(Math.min(100_000, Math.max(Number(BASE_FEE), Math.ceil(p90))));
+  } catch {
+    // fall through to a small fixed fee
+  }
+  return '1000';
 };
 
 const isNotFound = (err: unknown) =>
@@ -55,13 +70,13 @@ export const ensureTrustlines = async (
   } catch (err) {
     throw new SpieldRpcError(
       isNotFound(err)
-        ? `Account ${owner} is not funded yet, so it cannot add a trustline (on Testnet, use Friendbot).`
+        ? `Account ${owner} is not funded yet, so it cannot add a trustline${network.networkPassphrase === STELLAR_NETWORK_PASSPHRASES.TESTNET ? ' (on Testnet, use Friendbot)' : ' (send it at least 1.5 XLM first)'}.`
         : `Could not load account ${owner} from Horizon.`,
       err,
       isNotFound(err) ? 'unfunded_account' : 'rpc_unavailable',
     );
   }
-  const builder = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: network.networkPassphrase });
+  const builder = new TransactionBuilder(account, { fee: await classicFee(horizonFor(network)), networkPassphrase: network.networkPassphrase });
   for (const a of missing) builder.addOperation(Operation.changeTrust({ asset: new Asset(a.code, a.issuer) }));
   const tx = builder.setTimeout(120).build();
   const { signedTxXdr } = await signWith(signer, tx.toXDR(), {

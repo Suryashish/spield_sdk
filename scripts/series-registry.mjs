@@ -2,16 +2,22 @@
 // series reaches every app without an SDK release. Run `pnpm run build` first: this reuses the SDK's
 // own checks from dist/.
 //
-//   node scripts/series-registry.mjs add <series.json | manifest.json> [--force]
-//   node scripts/series-registry.mjs sign [--key spield_series_registry] [--out <file> --any-key] [--force]
-//   node scripts/series-registry.mjs verify [<file | https url>]
-//   node scripts/series-registry.mjs init                                 seed from TESTNET_SERIES
+//   node scripts/series-registry.mjs add <series.json | manifest.json> [--network mainnet] [--force]
+//   node scripts/series-registry.mjs sign [--network mainnet] [--key alias] [--out <file> --any-key] [--force]
+//   node scripts/series-registry.mjs verify [--network mainnet] [<file | https url>]
+//   node scripts/series-registry.mjs init [--network mainnet]       seed from TESTNET_SERIES / MAINNET_SERIES
 //
-// The unsigned source of truth is registry/testnet-series.json. `sign` writes the hosted file
-// (default: the website's public/sdk/testnet-series.json); deploy the website to publish it.
+// Every command works on one network: Testnet (the default) or mainnet (`--network mainnet`). Each
+// has its own list, hosted file and signing keys:
+//
+//   testnet  registry/testnet-series.json  ->  public/sdk/testnet-series.json
+//            keys spield_series_registry (backup spield_series_registry_backup)
+//   mainnet  registry/mainnet-series.json  ->  public/sdk/mainnet-series.json
+//            keys spield_mainnet_series_registry (backup spield_mainnet_series_registry_backup)
+//
+// `sign` writes the hosted file into the website's public/sdk/; deploy the website to publish it.
 // `add` takes the output of create-e2e-manifest.mjs ({ network, series }) or a bare series object.
-// The key defaults to the `stellar keys` alias spield_series_registry (the backup is
-// spield_series_registry_backup); `--key env:VAR` reads a secret from an environment variable.
+// `--key env:VAR` reads a secret from an environment variable instead of `stellar keys`.
 //
 // A published id is permanent: clients never replace an entry they have, and an old signed file can
 // be replayed, so changing an id's addresses would let that replay point it back. Fix a series by
@@ -27,13 +33,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const adv = await import(resolve(root, 'dist/advanced.js')).catch(() => {
   throw new Error('dist/ is missing: run `pnpm run build` first.');
 });
-const { TESTNET_SERIES, testnet } = await import(resolve(root, 'dist/index.js'));
-const SOURCE = resolve(root, 'registry/testnet-series.json');
-const DEFAULT_OUT = resolve(root, '../website/frontendnew/public/sdk/testnet-series.json');
-const PASSPHRASE = testnet().networkPassphrase;
+const { MAINNET_SERIES, TESTNET_SERIES, mainnet, testnet } = await import(resolve(root, 'dist/index.js'));
 
 // --- arguments: flags that take a value, boolean flags, and positionals ---
-const VALUE_FLAGS = new Set(['key', 'out']);
+const VALUE_FLAGS = new Set(['key', 'out', 'network']);
 const BOOL_FLAGS = new Set(['force', 'any-key']);
 const [command, ...rest] = process.argv.slice(2);
 const values = {};
@@ -54,6 +57,32 @@ for (let i = 0; i < rest.length; i++) {
   } else throw new Error(`Unknown flag --${name}`);
 }
 const force = bools.has('force');
+
+const NETWORKS = {
+  testnet: {
+    label: 'Testnet',
+    builtIn: TESTNET_SERIES,
+    passphrase: testnet().networkPassphrase,
+    keys: adv.TESTNET_REGISTRY_KEYS,
+    url: adv.TESTNET_REGISTRY_URL,
+    keyAlias: 'spield_series_registry',
+  },
+  mainnet: {
+    label: 'mainnet',
+    builtIn: MAINNET_SERIES,
+    passphrase: mainnet().networkPassphrase,
+    keys: adv.MAINNET_REGISTRY_KEYS,
+    url: adv.MAINNET_REGISTRY_URL,
+    keyAlias: 'spield_mainnet_series_registry',
+  },
+};
+const networkKey = values.network ?? 'testnet';
+const NET = NETWORKS[networkKey];
+if (!NET) throw new Error(`--network must be testnet or mainnet, not ${networkKey}`);
+const SOURCE = resolve(root, `registry/${networkKey}-series.json`);
+const DEFAULT_OUT = resolve(root, `../website/frontendnew/public/sdk/${networkKey}-series.json`);
+const PASSPHRASE = NET.passphrase;
+const BUILT_IN = NET.builtIn;
 
 // --- helpers ---
 const canonical = (v) =>
@@ -86,18 +115,20 @@ function secretFor(spec) {
 
 if (command === 'init') {
   if (existsSync(SOURCE) && !force) throw new Error(`${SOURCE} already exists; init would overwrite it (--force to do so).`);
-  const series = TESTNET_SERIES.map((s) => adv.validateSeriesConfig(s));
+  const series = BUILT_IN.map((s) => adv.validateSeriesConfig(s));
   await writeSource(series);
   console.log(`Wrote ${SOURCE} with ${series.length} series:\n  ${series.map(describe).join('\n  ')}`);
 } else if (command === 'add') {
   if (!positional[0]) throw new Error('Usage: series-registry.mjs add <series.json | manifest.json> [--force]');
   const raw = JSON.parse(await readFile(resolve(positional[0]), 'utf8'));
   if (raw.network?.networkPassphrase && raw.network.networkPassphrase !== PASSPHRASE) {
-    throw new Error(`That manifest is for "${raw.network.networkPassphrase}", not Testnet. Set SPIELD_E2E_NETWORK_PASSPHRASE when creating it.`);
+    throw new Error(`That manifest is for "${raw.network.networkPassphrase}", not ${NET.label}. Pass the matching --network, or set SPIELD_E2E_NETWORK_PASSPHRASE when creating it.`);
   }
   const entry = adv.validateSeriesConfig(raw.series ?? raw);
   if (entry.expiry * 1000 < Date.now()) refuse(`${entry.id} has already matured (${new Date(entry.expiry * 1000).toISOString()}).`);
-  const builtIn = TESTNET_SERIES.find((s) => s.id === entry.id);
+  const other = Object.entries(NETWORKS).find(([k, n]) => k !== networkKey && n.builtIn.some((s) => s.id === entry.id || s.contracts.sr === entry.contracts.sr && entry.contracts.sr));
+  if (other) throw new Error(`${entry.id} is a ${other[1].label} series; it cannot go into the ${NET.label} list.`);
+  const builtIn = BUILT_IN.find((s) => s.id === entry.id);
   if (builtIn && identity(builtIn) !== identity(entry)) {
     throw new Error(`${entry.id} is built into the SDK with different contracts; every client would skip this entry. Use a new id.`);
   }
@@ -118,9 +149,9 @@ if (command === 'init') {
     if (ids.has(s.id)) throw new Error(`Duplicate id ${s.id} in ${SOURCE}`);
     ids.add(s.id);
   }
-  const keypair = Keypair.fromSecret(secretFor(values.key ?? 'spield_series_registry'));
-  if (!adv.TESTNET_REGISTRY_KEYS.includes(keypair.publicKey()) && !bools.has('any-key')) {
-    throw new Error(`That key (${keypair.publicKey()}) is not pinned in the SDK (${adv.TESTNET_REGISTRY_KEYS.join(', ')}); clients would reject the list. Pass --any-key with --out for a custom registry.`);
+  const keypair = Keypair.fromSecret(secretFor(values.key ?? NET.keyAlias));
+  if (!NET.keys.includes(keypair.publicKey()) && !bools.has('any-key')) {
+    throw new Error(`That key (${keypair.publicKey()}) is not pinned for ${NET.label} in the SDK (${NET.keys.join(', ')}); clients would reject the list. Pass --any-key with --out for a custom registry.`);
   }
   const out = resolve(values.out ?? DEFAULT_OUT);
   // Compare with what is signed now: dropping or altering a published series is almost always a mistake.
@@ -145,10 +176,10 @@ if (command === 'init') {
   adv.verifySeriesRegistry(doc, keypair.publicKey(), PASSPHRASE); // the exact check every client runs
   await mkdir(dirname(out), { recursive: true });
   await writeFile(out, `${JSON.stringify(doc, null, 2)}\n`);
-  console.log(`Signed ${series.length} series into ${out}:\n  ${series.map(describe).join('\n  ')}\nDeploy the website to publish it.`);
+  console.log(`Signed ${series.length} ${NET.label} series into ${out}:\n  ${series.map(describe).join('\n  ')}\nDeploy the website to publish it.`);
 } else if (command === 'verify') {
-  const target = positional[0] ?? adv.TESTNET_REGISTRY_URL;
-  const keys = values.key ? [values.key] : adv.TESTNET_REGISTRY_KEYS;
+  const target = positional[0] ?? NET.url;
+  const keys = values.key ? [values.key] : NET.keys;
   let payload;
   if (/^https?:/.test(target)) {
     const head = await fetch(target, { headers: { origin: 'https://example.dapp' } });
@@ -171,6 +202,6 @@ if (command === 'init') {
     }
   }
 } else {
-  console.log('Usage: node scripts/series-registry.mjs <init | add <file> | sign [--key alias] [--out file] | verify [file|url]> [--force]');
+  console.log('Usage: node scripts/series-registry.mjs <init | add <file> | sign [--key alias] [--out file] | verify [file|url]> [--network testnet|mainnet] [--force]');
   process.exit(command ? 1 : 0);
 }

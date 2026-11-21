@@ -1,7 +1,7 @@
 {
   "name": "@spield/sdk",
-  "version": "0.5.0",
-  "description": "TypeScript SDK for Spield fixed-rate yield on Stellar Testnet: Blend USDC and USTRY series.",
+  "version": "0.6.0",
+  "description": "TypeScript SDK for Spield fixed-rate yield on Stellar mainnet and Testnet: Blend USDC and USTRY series.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Suryashish/spield_sdk.git"
@@ -70,7 +70,8 @@
     "demo": "pnpm --dir examples/sdk-test-app dev",
     "build:demo": "pnpm --dir examples/sdk-test-app run build",
     "test:all": "pnpm run typecheck && pnpm run test && pnpm run build && pnpm run test:package && pnpm run test:e2e:local",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:e2e:mainnet": "vitest run test/e2e/mainnet --testTimeout 180000"
   },
   "keywords": [
     "spield",
@@ -78,7 +79,9 @@
     "soroban",
     "sdk",
     "fixed-rate",
-    "yield"
+    "yield",
+    "mainnet",
+    "testnet"
   ],
   "dependencies": {
     "@albedo-link/intent": "^0.13.0",

@@ -6,19 +6,22 @@
  * units (SR shares, not USDC), there is no automatic trustline, and you wire the deployment
  * yourself with `blendDeployment(network, seriesConfig)`.
  */
-export { blendDeployment, explorerTx, STELLAR_NETWORK_PASSPHRASES } from './config';
+export { blendDeployment, builtInSeries, explorerTx, STELLAR_NETWORK_PASSPHRASES } from './config';
 export type { BlendDeployment, SpieldNetworkConfig } from './config';
 // The hosted series list: the defaults the client uses, and the checks the signing script reuses.
 export {
+  MAINNET_REGISTRY_KEYS,
+  MAINNET_REGISTRY_URL,
   REGISTRY_FORMAT,
   TESTNET_REGISTRY_KEYS,
   TESTNET_REGISTRY_URL,
+  defaultRegistryFor,
   fetchSeriesRegistry,
   validateSeriesConfig,
   verifySeriesRegistry,
 } from './registry';
 export type { SeriesRegistryPayload, SignedSeriesRegistry } from './registry';
-export { SorobanClient, DEFAULT_SIMULATION_SOURCE, parseContractError, genericContractError } from './soroban';
+export { SorobanClient, DEFAULT_MAX_INCLUSION_FEE, DEFAULT_RPC_CONCURRENCY, DEFAULT_SIMULATION_SOURCE, MIN_INCLUSION_FEE, parseContractError, genericContractError } from './soroban';
 export type { ContractErrorResolver, SorobanContext } from './soroban';
 export { HorizonClient } from './horizon';
 export type { PtTrustlineStatus } from './horizon';

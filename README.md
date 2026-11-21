@@ -3,7 +3,7 @@
 TypeScript SDK for **Spield** on Stellar: lock a fixed rate, trade yield, and redeem at maturity,
 on Blend USDC series and tokenized-Treasury (USTRY) series, through one small API.
 
-`v0.5.0` · Stellar **Testnet** · Node 22+ and modern browsers · ESM + CJS + type declarations
+`v0.6.0` · Stellar **mainnet** and **Testnet** · Node 22+ and modern browsers · ESM + CJS + type declarations
 
 ## Install
 
@@ -76,7 +76,7 @@ import { pickWallet, restoreWallet } from '@spield/sdk/wallets';
 
 // On page load, last time's wallet (no prompt); on a button click, a picker dialog.
 const wallet = (await restoreWallet()) ?? (await pickWallet());   // null if the user closes it
-const spield = new SpieldClient({ signer: wallet ?? undefined });  // reads work without a wallet
+const spield = new SpieldClient({ signer: wallet ?? undefined });  // Testnet; reads work without a wallet
 await spield.loadSeries();
 
 spield.listSeries({ status: 'live' });   // [{ id, name, asset, maturityDate, daysToMaturity, ... }]
@@ -100,6 +100,57 @@ confirms it:
 { hash, explorerUrl, status: 'success', steps: [/* one entry per signed transaction */] }
 ```
 
+## Mainnet
+
+Pass `mainnet()` as the network. Everything else is the same API: the client serves the mainnet
+series, loads the mainnet hosted list, and builds every transaction for the public network.
+
+```ts
+import { SpieldClient, mainnet } from '@spield/sdk';
+import { pickWallet, restoreWallet } from '@spield/sdk/wallets';
+
+const network = mainnet({ rpcUrl: 'https://your-rpc-provider.example' }); // your own RPC in production
+const wallet = (await restoreWallet({ network })) ?? (await pickWallet({ network }));
+const spield = new SpieldClient({ network, signer: wallet ?? undefined });
+await spield.loadSeries();
+
+const portfolio = await spield.getPortfolio();             // every mainnet position
+const p = await spield.series('mainnet-blend-2').preview('redeem'); // simulate first: real funds
+await spield.redeemMatured();                              // redeem PT, claim yield, vault receipts
+```
+
+| id | Asset | Maturity (UTC) | State |
+|---|---|---|---|
+| `mainnet-blend-2` | USDC (Circle) | 2026-10-26 23:12 | matured: exits only |
+| `mainnet-blend-1` | USDC (Circle) | 2026-09-30 23:09 | matured: exits only |
+
+Both shipped mainnet series have matured, so today the SDK serves exits on mainnet: `redeem`,
+`claimYield`, `fixedRate.redeem`, `redeemMatured` and `getPortfolio`; LP withdrawal is
+`SrMarketClient.removeLiquidity` in `@spield/sdk/advanced`. A new mainnet series appears through the
+hosted list without an SDK release, and trading works on it as on Testnet.
+
+What differs from Testnet:
+
+- **Real funds.** Every write spends real XLM in fees and moves real USDC. `preview()` an action
+  first; it simulates against mainnet and signs nothing.
+- **Bring your own RPC for production.** SDF runs no public mainnet RPC. `mainnet()` defaults to the
+  free community endpoint `https://mainnet.sorobanrpc.com`, which rate-limits bursts. The SDK keeps
+  at most 4 requests in flight per RPC (`rpcConcurrency`) and retries a request refused with HTTP 429
+  after a pause, so reads still succeed, but a portfolio read can take tens of seconds there. Pass a
+  provider you have an agreement with: `mainnet({ rpcUrl, horizonUrl })`.
+- **Fees follow the network.** Mainnet's Soroban inclusion fee often sits above the 100-stroop
+  minimum (200 at every percentile on 2026-11-22), and a transaction offering less waits until it
+  expires. Writes offer the 90th percentile of recent fees, capped at 0.1 XLM
+  (`inclusionFee: 'auto'`, `maxInclusionFee`). Pass `inclusionFee: 2000` to fix it.
+- **Wallets must be on mainnet.** Pass the same `network` to `pickWallet`, `connectWallet` and
+  `restoreWallet`: a wallet left on Testnet is refused at connect, and every signature is checked
+  against the public network before it is submitted.
+- **No faucets.** An account needs XLM for the base reserve and fees, plus 0.5 XLM per trustline.
+- **Series ids name their network.** A mainnet client refuses a Testnet series and the reverse, so a
+  copied config fails at startup instead of calling contracts that do not exist.
+- **Both mainnet PTs use the code `SPLDPT`** under different issuers. Compare `code:issuer`, never
+  the code alone.
+
 ## How Spield works, in one paragraph
 
 A deposit is split into two tokens that expire on the series' maturity date. **PT** (principal
@@ -118,7 +169,7 @@ buying YT is a leveraged bet that rates go up. Each series has a market where PT
 
 | Call | What it does |
 |---|---|
-| `new SpieldClient({ signer?, series?, defaultSeries?, registry? })` | Testnet by default. `series` replaces the built-in registry; `registry: false` turns off the hosted list, `registry: { url, publicKey, timeoutMs, fetch }` configures it |
+| `new SpieldClient({ network?, signer?, series?, defaultSeries?, registry?, inclusionFee?, rpcConcurrency? })` | `network`: `testnet()` (default), `mainnet()` or `customNetwork()`. `series` replaces the network's built-in list; `registry: false` turns off the hosted list, `registry: { url, publicKey, timeoutMs, fetch }` configures it. `inclusionFee` (`'auto'` or stroops) and `rpcConcurrency` (default 4) tune writes and RPC load |
 | `listSeries({ source?, status? })` | Every known series, newest maturity first. No network call |
 | `series(id?)` | A handle for one series. Without an id: your `defaultSeries`, else the newest live Blend series |
 | `blendSeries(id?)` / `ustrySeries(id?)` | The same, typed to one source (no narrowing needed); without an id, the newest live series of that source |
@@ -184,8 +235,8 @@ and `getInfo().warnings` tell you which state the series is in.
 id follows the newest live Blend series (or any live series once none is left), which is handy for demos but changes under you when a new
 series launches. Pass an id, or set `defaultSeries`.
 
-**New series arrive without an SDK upgrade.** The client downloads Spield's signed series list
-when it is created and adds any series launched after your SDK version. Await it once at startup:
+**New series arrive without an SDK upgrade.** The client downloads Spield's signed series list for
+its network (Testnet and mainnet each have their own list and signing keys) when it is created and adds any series launched after your SDK version. Await it once at startup:
 `await spield.loadSeries()`. If the list is unreachable or its signature does not match the key
 pinned in the SDK, the built-in series stay in use and nothing breaks. The list can add series but
 never change one the SDK already ships. See [USAGE.md](./USAGE.md#new-series-arrive-without-an-sdk-upgrade).
@@ -248,9 +299,12 @@ In a browser, let users connect the wallet they already have, from `@spield/sdk/
 
 | Call | What it does |
 |---|---|
-| `pickWallet({ title?, theme?, remember?, networkPassphrase? })` | A ready-made picker dialog. Resolves to a connected wallet, or `null` if closed |
-| `connectWallet(id)` | Connect one wallet: `'freighter'`, `'xbull'`, `'lobstr'`, `'albedo'`, `'rabet'`, `'hana'` |
-| `restoreWallet()` | Last time's wallet, without a prompt, or `null`. Call it on page load |
+| `pickWallet({ network?, title?, theme?, remember? })` | A ready-made picker dialog. Resolves to a connected wallet, or `null` if closed |
+| `connectWallet(id, { network? })` | Connect one wallet: `'freighter'`, `'xbull'`, `'lobstr'`, `'albedo'`, `'rabet'`, `'hana'` |
+| `restoreWallet({ network? })` | Last time's wallet, without a prompt, or `null`. Call it on page load |
+
+`network` is the network the wallet must be on: pass the client's (`mainnet()` or `testnet()`). It
+defaults to Testnet. `networkPassphrase` is accepted too.
 | `listWallets()` | Every supported wallet and whether this browser has it, to build your own picker |
 
 The connected wallet is a signer (`new SpieldClient({ signer: wallet })`) with `id`, `name`,
@@ -333,7 +387,8 @@ that is not a signed transaction is a `SpieldSignerError`.
 
 ## Testnet series
 
-These ship inside the SDK (exported as `TESTNET_SERIES`). Series launched later come from the
+These ship inside the SDK (exported as `TESTNET_SERIES`; the mainnet ones are `MAINNET_SERIES`, see
+[Mainnet](#mainnet)). Series launched later come from the
 hosted list through `loadSeries()`. `status` and `daysToMaturity` come from the clock, so a series
 turns `matured` by itself at its maturity time.
 
@@ -368,8 +423,10 @@ const mySeries = defineSeries({
 const spield = new SpieldClient({ series: [mySeries, ...TESTNET_SERIES] });
 ```
 
-`customNetwork({ networkName, networkPassphrase, rpcUrl, horizonUrl, explorerUrl })` points the
-client at another RPC, such as a local quickstart.
+To change only the RPC or Horizon of a public network, pass them to the preset:
+`testnet({ rpcUrl })`, `mainnet({ rpcUrl, horizonUrl })`. For any other network (a local
+quickstart), `customNetwork({ networkName, networkPassphrase, rpcUrl, horizonUrl, explorerUrl })`;
+a custom network starts with no series.
 
 ## Advanced: per-contract clients
 
@@ -392,7 +449,10 @@ pnpm test                    # unit + integration, no network
 pnpm run build
 pnpm run test:package        # imports the built ESM and CJS bundles, both entry points
 pnpm run test:e2e:testnet    # live reads against every Testnet series
+pnpm run test:e2e:mainnet    # mainnet, read-only: wiring, state, holder exits simulated, nothing signed
 ```
+
+The mainnet suite takes `SPIELD_MAINNET_RPC_URL` to use your own RPC.
 
 These run from a clone of the repository. The Testnet write suite runs only when
 `SPIELD_E2E_SECRET` holds a disposable funded account (copy `.env.e2e.example`).

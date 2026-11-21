@@ -2,6 +2,7 @@ import { Account, Keypair, Networks, Operation, TransactionBuilder } from '@stel
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SpieldConfigurationError, SpieldSignerError } from '../../src/errors';
 import { connectWallet, listWallets, pickWallet, restoreWallet } from '../../src/wallets';
+import { mainnet } from '../../src/config';
 
 const TESTNET = Networks.TESTNET;
 const KEY = Keypair.random();
@@ -235,5 +236,43 @@ describe('wallets', () => {
     await expect(pickWallet()).rejects.toBeInstanceOf(SpieldConfigurationError);
     delete g.window;
     await expect(connectWallet('albedo')).rejects.toThrow('Browser wallets need a browser page. In Node, sign with KeypairSigner.');
+  });
+
+  it('connects and signs on mainnet when given the client network, whatever the wallet calls it', async () => {
+    const PUBLIC = Networks.PUBLIC;
+    const mainnetTx = () =>
+      new TransactionBuilder(new Account(ADDRESS, '1'), { fee: '200', networkPassphrase: PUBLIC })
+        .addOperation(Operation.bumpSequence({ bumpTo: '2' }))
+        .setTimeout(300)
+        .build()
+        .toXDR();
+    freighter.getNetwork.mockImplementation(async () => ({ network: 'PUBLIC' }));
+    freighter.signTransaction.mockImplementationOnce(async (xdr: string) => ({ signedTxXdr: signAs(xdr, KEY, PUBLIC) }));
+    const wallet = await connectWallet('freighter', { network: mainnet() });
+    await expect(wallet.signTransaction(mainnetTx(), { networkPassphrase: PUBLIC, address: ADDRESS })).resolves.toBeTruthy();
+    // A mainnet-configured app refuses a wallet left on Testnet.
+    freighter.getNetwork.mockImplementation(async () => ({ network: 'TESTNET' }));
+    await expect(connectWallet('freighter', { network: mainnet() })).rejects.toThrow('Freighter is set to TESTNET. Switch it to PUBLIC and try again.');
+    // Rabet names mainnet MAINNET, and signs with 'mainnet'.
+    g.rabet = {
+      connect: async () => ({ publicKey: ADDRESS }),
+      getNetwork: async () => ({ network: 'MAINNET' }),
+      sign: async (xdr: string, net: string) => {
+        expect(net).toBe('mainnet');
+        return { xdr: signAs(xdr, KEY, PUBLIC) };
+      },
+    };
+    const rabet = await connectWallet('rabet', { network: mainnet() });
+    await expect(rabet.signTransaction(mainnetTx(), { networkPassphrase: PUBLIC, address: ADDRESS })).resolves.toBeTruthy();
+    // Albedo is told 'public'.
+    const al = await connectWallet('albedo', { network: mainnet() });
+    albedo.tx.mockImplementationOnce(async (o: { xdr: string; network?: string }) => {
+      expect(o.network).toBe('public');
+      return { signed_envelope_xdr: signAs(o.xdr, KEY, PUBLIC) };
+    });
+    await expect(al.signTransaction(mainnetTx(), { networkPassphrase: PUBLIC, address: ADDRESS })).resolves.toBeTruthy();
+    // A Testnet signature on a mainnet transaction is caught before submission.
+    albedo.tx.mockImplementationOnce(async (o: { xdr: string }) => ({ signed_envelope_xdr: signAs(o.xdr, KEY, TESTNET) }));
+    await expect(al.signTransaction(mainnetTx(), { networkPassphrase: PUBLIC, address: ADDRESS })).rejects.toThrow(/not valid for .* on PUBLIC/);
   });
 });
