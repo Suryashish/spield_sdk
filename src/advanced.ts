@@ -51,7 +51,7 @@ export type * from './sr-protocol';
 
 // USTRY (tokenized Treasuries) series and market. PT and YT amounts are USD face; deposits and
 // payouts are USTRY. No automatic trustline, and no admin, governance or oracle methods.
-export { UstrySeriesClient, claimableYield, navPriceUsd } from './ustry/series-client';
+export { UstrySeriesClient, claimableYield, navPriceUsd, syncMovesFactor } from './ustry/series-client';
 export type {
   UstryClaimKind,
   UstryHolding,

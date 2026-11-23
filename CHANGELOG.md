@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.6.1
+
+USTRY fixes from the 2026-11-22 review. No API removed; one optional field and one advanced read added.
+
+### Fixed
+
+- **`series.redeem()` on a USTRY series syncs before a grace-path finalize** when the series is behind
+  its NAV feed and folding would move the factor (`syncMovesFactor`, new in `/advanced`). A series that
+  is behind only by its last observation needs no extra signature; the same rule now decides the sync
+  before `claimYield()` and before a YT `transferClaim`. Finalizing after the grace period freezes the stored
+  state without reading the feed, so an unsynced finalize dropped yield published before maturity (PT
+  was overpaid, YT underpaid). From an hour before `expiry + grace` the step list is `sync`,
+  `finalize`, `redeem` (three signatures) in that case; `preview('redeem')`, `onProgress` and
+  `redeemMatured` report it. Earlier, finalize folds the feed itself, so no extra signature is asked.
+- **`UstrySeriesClient.transferClaim` refuses a contract recipient.** A recipient equal to the series,
+  market, oracle, receipt, PT, YT or USTRY asset contract throws `SpieldValidationError`
+  (`reason: 'invalid_input'`): claims sent there cannot be recovered. For `kind: 'yt'` it now runs
+  `sync()` first when the series is behind, so the sender no longer hands the receiver published but
+  unfolded yield. No high-level verb transfers claims, so nothing else needed the change.
+- **Error text.** The series errors for "cannot finalize yet" and "not finalized" no longer say the
+  series finalizes by itself: anyone can finalize it once the grace period ends, and `series.redeem()`
+  does it for you. The same fix in the `redeem()` refusal and the `getInfo()` warning.
+- **README quick start** bounds the XLM to USTRY swap: `destMin` is the strict-send path quote minus 1%
+  instead of `0.0000001`.
+
+### Added
+
+- **`SeriesPosition.claimableYieldAfterSync`** (USTRY only, optional): the yield `claimYield()` pays,
+  because it syncs first. `claimableYield` keeps its meaning (the stored state, with no sync).
+  `estimatedValue`, `redeemable` and `getPortfolio().totals` stay on the stored basis. Blend positions
+  do not have the field.
+- **`UstrySeriesClient.getClaimableYieldAfterSync(owner)`** in `/advanced`.
+- **USTRY series with two caps** (contract `spield-ustry-series-0.4.0`). `config().cap` now limits
+  plain `deposit` by receipts alone, and the new `split_cap` view limits `split`, `deposit_split` and
+  every YT buy by backing (both refuse with error #15). `UstrySeriesChainConfig.splitCap` is the new
+  field: a `TokenAmount`, or `null` for an older series with no `split_cap` view, which keeps one cap
+  over `receipts + backing`. `getConfig()` reads it alongside `config` and treats only a
+  missing-function failure as `null`; any other error still throws. `getInfo()` reports the cap that
+  gates buying YT (the split cap, or the single cap on an older series) as `depositCap` and
+  `depositHeadroom`, so a full receipt cap no longer shows YT buys as closed. The cap warning says
+  "split cap" when there is one, and error #15 now names both caps. `cap`'s doc comment is corrected.
+
+### Docs
+
+- `fixedApyPct` and `payoutAtMaturity` (types, USAGE, README) say the dollar rate holds only while NAV
+  is not below its high-water mark at maturity, since PT pays a USTRY amount.
+
 ## 0.6.0
 
 Stellar mainnet. The same API, on the public network. Nothing breaks for Testnet users.

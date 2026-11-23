@@ -327,8 +327,8 @@ info.impliedApyPct;      // fixed APY a PT buyer locks in now, e.g. 4.8. null wi
 info.ptPrice;            // price of 1 PT in the series asset. null without liquidity
 info.liquidity.formatted;
 info.tvl.formatted;
-info.depositCap;         // TokenAmount, or null when uncapped
-info.depositHeadroom;
+info.depositCap;         // TokenAmount, or null when uncapped. USTRY: the cap on minting PT/YT (the split cap)
+info.depositHeadroom;    // room left under depositCap
 info.fixedRateVaultPct;  // Blend only: the vault's rate for a new receipt. null on USTRY
 info.paused;
 ```
@@ -408,7 +408,9 @@ during onboarding. It resolves to `null` when nothing was missing.
 
 On a USTRY series the same calls work with USTRY as the amount. `payoutAtMaturity` is valued at
 today's NAV, so the USTRY actually paid is a little lower if NAV rises before maturity.
-`fixedApyPct` is in dollar terms either way.
+`fixedApyPct` is in dollar terms either way, but only while NAV is not below its high-water mark at
+maturity: PT pays a USTRY amount, so after a drawdown that USTRY is worth fewer dollars than the
+quoted rate implies.
 
 ### Through the Blend vault
 
@@ -514,12 +516,16 @@ After maturity PT alone redeems. `redeem({ pt: '25' })` redeems part of it. Befo
 
 **USTRY has a finalize step.** A USTRY series freezes its PT and YT allocation once after maturity.
 If nobody has done it yet, the first `redeem()` runs it as an extra transaction before the redeem, so
-the user signs twice and `steps` has two entries.
+the user signs twice and `steps` has two entries. When the grace period is ending or over and the
+series is behind its NAV feed in a way that moves the factor, a `sync` step comes first (three
+signatures): finalizing after the grace period freezes the stored state without reading the feed, so
+an unsynced finalize would drop yield published before maturity. Before that, finalize reads the
+feed itself and no sync is needed.
 
 ```ts
 const ustry = spield.ustrySeries('testnet-ustry-2');
 await ustry.redeem({
-  onProgress: (step, index, total) => console.log(`${step} ${index}/${total}`), // finalize 1/2, redeem 2/2 (a trustline step comes first if USTRY is not trusted yet)
+  onProgress: (step, index, total) => console.log(`${step} ${index}/${total}`), // finalize 1/2, redeem 2/2 (`sync` comes before `finalize` when the series is behind its feed; a trustline step comes first if USTRY is not trusted yet)
 });
 ```
 
@@ -530,7 +536,12 @@ throws a `SpieldValidationError` with the same date. A wallet that holds only un
 so a stale feed does not block them.
 
 On USTRY, `claimYield()` may first run a `sync` step that folds published NAV into the series, so
-the claim includes it.
+the claim includes it. Because of that, a USTRY position carries two numbers:
+`position.claimableYield` is what the stored state would pay with no sync, and
+`position.claimableYieldAfterSync` is what `claimYield()` pays (the two are equal when the series is up
+to date). Show the second one next to a Claim button. `estimatedValue` and `redeemable` stay on the
+stored basis, so `getPortfolio().totals` does not change with it. Blend positions do not have the
+field.
 
 ## Preview before acting
 
@@ -599,7 +610,7 @@ const best = series
 USDC and USTRY rates are not directly comparable: USTRY PT is USD face, so its APY is in dollars.
 
 **Settle everything matured in one call.** `redeemMatured()` goes through every matured series for
-the signer's wallet: it redeems PT (on USTRY, finalizing first and withdrawing unsplit receipts),
+the signer's wallet: it redeems PT (on USTRY, syncing and finalizing first when needed, and withdrawing unsplit receipts),
 claims accrued yield, and redeems matured fixed-rate vault receipts. It runs one transaction at a
 time on the account it started with, and a failure in one item does not stop the others; each
 attempt is reported with its `reason`. It does stop early when the wallet itself is the problem (the
@@ -927,10 +938,19 @@ const ustryMarket = new UstryMarketClient(config, soroban, signer);   // throws 
 const status = await ustrySeries.getStatus();   // { state, fresh, entryOpen, finalizable, synced, ... }
 if (status.entryOpen) await ustrySeries.depositSplit({ amount: '10' });   // USTRY in, PT + YT out
 
+if (!status.synced) await ustrySeries.sync();   // before finalize: the grace-period path never reads the feed
 await ustrySeries.finalize();                   // after maturity, when status.finalizable
 await ustrySeries.redeem({ face: '10' });
 await ustrySeries.claimYield();
 ```
+
+`getClaimableYield(owner)` is the stored-state basis (what a raw `claimYield()` pays);
+`getClaimableYieldAfterSync(owner)` is the basis after a sync, which the high-level `claimYield()` pays.
+
+`transferClaim({ kind, to, amount })` moves receipts, PT or YT through the token contract. It refuses
+a recipient that is one of the series' own contracts (series, market, oracle, receipt, PT, YT, USTRY
+asset), since tokens sent there cannot be recovered, and for `kind: 'yt'` it runs `sync()` first when
+the series is behind its feed, so the sender does not hand over published but unfolded yield.
 
 `depositSplit` and `split` need a fresh NAV, which is what `entryOpen` reports. `redeem`,
 `claimYield` and `withdrawReceipts` never read the feed. There is no automatic trustline: USTRY is a

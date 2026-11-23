@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { SpieldContractError, SpieldSignerError, SpieldValidationError } from '../../src/errors';
-import { createUstrySeries } from '../../src/series/ustry';
+import { createUstrySeries, receiptHeadroomOf } from '../../src/series/ustry';
+import { tokenAmount } from '../../src/amount';
+import { UstrySeriesClient } from '../../src/ustry/series-client';
 import { faceToUstry } from '../../src/ustry/math';
-import { FACTOR, OWNER, START, USTRY_CONFIG, lastWrite, setup, type Setup } from '../helpers/fake-ustry';
+import { FACTOR, OWNER, START, USTRY_CONFIG, lastWrite, setup, type Setup, type World } from '../helpers/fake-ustry';
 
 const C = USTRY_CONFIG.contracts;
 const handle = (s: Setup) => createUstrySeries(s.config, s.ctx, s.internals);
@@ -82,6 +84,68 @@ describe('USTRY series: NAV and info', () => {
     expect(capped.depositHeadroom?.raw).toBe(0n);
     expect(capped.warnings.join(' ')).toMatch(/cap is reached/);
     expect(capped.actions.buyYt).toBe(false);
+  });
+
+  describe('caps', () => {
+    // The default fixture: receipts 387_068_936, backing 3_040_977_007.
+    const RECEIPTS = 387_068_936n;
+    const BACKING = 3_040_977_007n;
+    const closed = (w: World) => { w.status.entry_open = false; w.market.yt_entry_open = false; };
+
+    it('new shape: a full receipt cap does not close YT buys, and the split cap is what is reported', async () => {
+      const s = setup((w) => { w.cfg.cap = RECEIPTS; w.cfg.splitCap = 5_000_000_000n; });
+      const info = await handle(s).getInfo();
+      expect(info.actions.buyYt).toBe(true);
+      expect(info.warnings).toEqual([]);
+      expect(info.depositCap?.raw).toBe(5_000_000_000n);
+      expect(info.depositHeadroom?.raw).toBe(5_000_000_000n - BACKING);
+      await expect(handle(s).buyYt({ yt: '1', maxAmountIn: '1' })).resolves.toBeDefined();
+    });
+
+    it('new shape: headroom is exact at the boundary and the split cap closes YT buys with its own reason', async () => {
+      const oneLeft = await handle(setup((w) => { w.cfg.splitCap = BACKING + 1n; })).getInfo();
+      expect(oneLeft.depositHeadroom?.raw).toBe(1n);
+      expect(oneLeft.actions.buyYt).toBe(true);
+      const full = await handle(setup((w) => { w.cfg.splitCap = BACKING; closed(w); })).getInfo();
+      expect(full.depositHeadroom?.raw).toBe(0n);
+      expect(full.actions.buyYt).toBe(false);
+      expect(full.warnings.join(' ')).toMatch(/split cap is reached/);
+      // Receipts do not count against the split cap, and a lowered split cap never goes negative.
+      const over = await handle(setup((w) => { w.cfg.splitCap = BACKING - 5n; closed(w); })).getInfo();
+      expect(over.depositHeadroom?.raw).toBe(0n);
+    });
+
+    it('new shape: buyYt stops before signing with the split-cap reason and reason cap_reached', async () => {
+      const s = setup((w) => { w.cfg.splitCap = BACKING; closed(w); });
+      const err = await handle(s).buyYt({ yt: '100' }).catch((e) => e);
+      expect(err).toBeInstanceOf(SpieldValidationError);
+      expect(err.reason).toBe('cap_reached');
+      expect(err.message).toMatch(/split cap is reached/);
+      expect(s.chain.writes).toHaveLength(0);
+    });
+
+    it('older shape (no split_cap view): one cap over receipts plus backing, exact at the boundary', async () => {
+      const oneLeft = await handle(setup((w) => { w.cfg.cap = RECEIPTS + BACKING + 1n; })).getInfo();
+      expect(oneLeft.depositCap?.raw).toBe(RECEIPTS + BACKING + 1n);
+      expect(oneLeft.depositHeadroom?.raw).toBe(1n);
+      expect(oneLeft.actions.buyYt).toBe(true);
+      const full = await handle(setup((w) => { w.cfg.cap = RECEIPTS + BACKING; closed(w); })).getInfo();
+      expect(full.depositHeadroom?.raw).toBe(0n);
+      expect(full.actions.buyYt).toBe(false);
+      expect(full.warnings.join(' ')).toMatch(/deposit cap is reached/);
+      expect(full.warnings.join(' ')).not.toMatch(/split cap/);
+    });
+
+    it('receiptHeadroomOf: receipts alone against the cap on a new series, the combined rule on an older one', async () => {
+      const s = setup((w) => { w.cfg.cap = RECEIPTS + 7n; w.cfg.splitCap = 1n; });
+      const client = new UstrySeriesClient(USTRY_CONFIG, s.chain as never);
+      const [cfg, state] = await Promise.all([client.getConfig(), client.getState()]);
+      expect(receiptHeadroomOf(cfg, state)).toBe(7n);
+      expect(receiptHeadroomOf({ ...cfg, cap: tokenAmount(RECEIPTS, 'USTRY', 7) }, state)).toBe(0n);
+      const older = { ...cfg, splitCap: null, cap: tokenAmount(RECEIPTS + BACKING + 9n, 'USTRY', 7) };
+      expect(receiptHeadroomOf(older, state)).toBe(9n);
+      expect(receiptHeadroomOf({ ...older, cap: tokenAmount(RECEIPTS, 'USTRY', 7) }, state)).toBe(0n);
+    });
   });
 
   it('flags a clawback shortfall and freezes payouts, but not PT trades', async () => {
@@ -170,6 +234,33 @@ describe('USTRY series: position', () => {
     const pairValue = faceToUstry(60_000_000n, FACTOR);
     expect(p.estimatedValue.raw).toBeGreaterThan(pairValue);
     expect(p.estimatedValue.raw).toBeLessThan(pairValue + faceToUstry(40_000_000n, FACTOR) + 20_000_000n + p.claimableYield.raw + p.lp!.value.raw + 1n);
+  });
+
+  it('reports claimableYieldAfterSync from the status state, and leaves claimableYield on the stored state', async () => {
+    const settledAt = FACTOR + 1_000_000_000_000_000n;
+    const s = setup((w) => {
+      w.status.synced = false;
+      w.statusFactor = FACTOR - 2_000_000_000_000_000n; // the feed holds a higher NAV the series has not folded in
+      w.holding = { receipt: 0n, pt: 0n, yt: 60_000_000n, factor: settledAt, accrued: 5_000n };
+    });
+    const p = await handle(s).getPosition({ owner: OWNER });
+    expect(p.claimableYield.raw).toBe(5_000n + (60_000_000n * 1_000_000_000_000_000n) / 10n ** 18n);
+    expect(p.claimableYieldAfterSync?.raw).toBe(5_000n + (60_000_000n * 3_000_000_000_000_000n) / 10n ** 18n);
+    expect(p.claimableYieldAfterSync!.raw).toBeGreaterThan(p.claimableYield.raw);
+    expect(p.claimableYieldAfterSync?.symbol).toBe('USTRY');
+    // The totals stay on the stored basis, so the new field does not move them.
+    const base = setup((w) => { w.holding = { receipt: 0n, pt: 0n, yt: 60_000_000n, factor: settledAt, accrued: 5_000n }; });
+    expect((await handle(base).getPosition({ owner: OWNER })).estimatedValue.raw).toBe(p.estimatedValue.raw);
+  });
+
+  it('makes the two claimable bases equal when the series is up to date, and omits the field if status is unreadable', async () => {
+    const s = setup((w) => { w.holding = { receipt: 0n, pt: 0n, yt: 60_000_000n, factor: FACTOR + 10n ** 15n, accrued: 9n }; });
+    const p = await handle(s).getPosition({ owner: OWNER });
+    expect(p.claimableYieldAfterSync?.raw).toBe(p.claimableYield.raw);
+    const broken = setup((w) => { w.failing.add('status'); w.holding = { receipt: 0n, pt: 0n, yt: 60_000_000n, factor: FACTOR + 10n ** 15n, accrued: 9n }; });
+    const q = await handle(broken).getPosition({ owner: OWNER });
+    expect(q.claimableYield.raw).toBeGreaterThan(0n);
+    expect(q).not.toHaveProperty('claimableYieldAfterSync');
   });
 
   it('is empty and needs a trustline for an unfunded wallet', async () => {
@@ -438,6 +529,98 @@ describe('USTRY series: redeem', () => {
     expect(methods(s)).toEqual(['withdraw_receipts']);
   });
 
+  describe('sync before finalize', () => {
+    const grace = (w: World, synced: boolean) => {
+      w.now = USTRY_CONFIG.expiry + Number(w.cfg.grace) + 60; // past the grace period: finalize reads no feed
+      w.status.finalizable = true;
+      w.status.synced = synced;
+      // Behind: folding the feed would lower the factor (yield the stored state has not seen).
+      if (!synced) w.statusFactor = FACTOR - FACTOR / 1000n;
+      w.holding = { receipt: 0n, pt: 80_000_000n, yt: 0n, factor: 0n, accrued: 0n };
+      w.onWrite = (method, _a, world) => { if (method === 'finalize') world.state.finalized = true; };
+    };
+
+    it('syncs, finalizes, then redeems when the series is behind its feed', async () => {
+      const s = setup((w) => grace(w, false));
+      const progress: string[] = [];
+      const res = await handle(s).redeem({ onProgress: (n, i, t) => progress.push(`${n} ${i}/${t}`) });
+      expect(methods(s)).toEqual(['sync', 'finalize', 'redeem']);
+      expect(progress).toEqual(['sync 1/3', 'finalize 2/3', 'redeem 3/3']);
+      expect(res.steps).toHaveLength(3);
+      expect(s.chain.writes[0]).toMatchObject({ contract: C.series, method: 'sync', args: [] });
+    });
+
+    it('does not sync before the grace period ends, where finalize folds the feed itself', async () => {
+      const s = setup((w) => {
+        grace(w, false);
+        w.now = USTRY_CONFIG.expiry + Number(w.cfg.grace) - 2 * 3_600; // post-expiry sample path
+      });
+      await handle(s).redeem();
+      expect(methods(s)).toEqual(['finalize', 'redeem']);
+    });
+
+    it('syncs from an hour before the grace boundary, so a transaction landing after it is safe', async () => {
+      const s = setup((w) => {
+        grace(w, false);
+        w.now = USTRY_CONFIG.expiry + Number(w.cfg.grace) - 1_800;
+      });
+      await handle(s).redeem();
+      expect(methods(s)).toEqual(['sync', 'finalize', 'redeem']);
+    });
+
+    it('does not sync when the series is behind but folding would not move the factor', async () => {
+      const s = setup((w) => { grace(w, false); w.statusFactor = undefined; });
+      await handle(s).redeem();
+      expect(methods(s)).toEqual(['finalize', 'redeem']);
+    });
+
+    it('does not sync a series that is already up to date', async () => {
+      const s = setup((w) => grace(w, true));
+      await handle(s).redeem();
+      expect(methods(s)).toEqual(['finalize', 'redeem']);
+    });
+
+    it('does not sync once finalized, even if the status reports unsynced', async () => {
+      const s = setup((w) => { grace(w, false); w.state.finalized = true; });
+      await handle(s).redeem();
+      expect(methods(s)).toEqual(['redeem']);
+    });
+
+    it('does not sync for a receipts-only withdrawal', async () => {
+      const s = setup((w) => { grace(w, false); w.holding = { receipt: 20_000_000n, pt: 0n, yt: 0n, factor: 0n, accrued: 0n }; });
+      await handle(s).redeem();
+      expect(methods(s)).toEqual(['withdraw_receipts']);
+    });
+
+    it('lists the sync step and three signatures in preview(redeem), and nothing is skipped when synced', async () => {
+      const behind = setup((w) => grace(w, false));
+      expect(await handle(behind).preview('redeem', undefined, { owner: OWNER })).toMatchObject({
+        ok: true, steps: ['sync', 'finalize', 'redeem'], signatures: 3,
+      });
+      const current = setup((w) => grace(w, true));
+      expect(await handle(current).preview('redeem', undefined, { owner: OWNER })).toMatchObject({
+        ok: true, steps: ['finalize', 'redeem'], signatures: 2,
+      });
+    });
+
+    it('puts the trustline first when it is missing', async () => {
+      const s = setup((w) => grace(w, false), { missingTrustline: true });
+      const progress: string[] = [];
+      await handle(s).redeem({ onProgress: (n) => progress.push(n) });
+      expect(progress).toEqual(['trustline', 'sync', 'finalize', 'redeem']);
+    });
+  });
+
+  it('words the not-yet-finalizable refusal without claiming it finalizes by itself', async () => {
+    const s = setup((w) => {
+      w.now = USTRY_CONFIG.expiry + 100;
+      w.holding = { receipt: 0n, pt: 80_000_000n, yt: 0n, factor: 0n, accrued: 0n };
+    });
+    const err: Error = await handle(s).redeem().then(() => new Error('did not throw'), (e: Error) => e);
+    expect(err.message).toMatch(/anyone can finalize it/);
+    expect(err.message).not.toMatch(/by itself/);
+  });
+
   it('skips finalize when the series is already finalized', async () => {
     const s = setup((w) => {
       w.now = USTRY_CONFIG.expiry + 100;
@@ -495,6 +678,7 @@ describe('USTRY series: claimYield and trustlines', () => {
   it('folds published-but-unfolded NAV first when the holder has YT', async () => {
     const s = setup((w) => {
       w.status.synced = false; w.holding.yt = 10_000_000n; w.holding.factor = FACTOR;
+      w.statusFactor = FACTOR - FACTOR / 1000n;
       // The sync folds a higher NAV: the series factor drops below the holder's, so yield accrues.
       w.onWrite = (method, _args, world) => { if (method === 'sync') world.state.factor = FACTOR - FACTOR / 1000n; };
     });
@@ -502,11 +686,11 @@ describe('USTRY series: claimYield and trustlines', () => {
     expect(methods(s)).toEqual(['sync', 'claim_yield']);
   });
 
-  it('ends with the sync, not a reverting claim, when the folded NAV adds no yield', async () => {
+  it('asks for no sync signature when the series is behind but folding would not move the factor', async () => {
+    // `synced` is false when only the last observation moved: no payout changes, so nothing to sign.
     const s = setup((w) => { w.status.synced = false; w.holding.yt = 10_000_000n; w.holding.factor = FACTOR; });
-    const result = await handle(s).claimYield();
-    expect(methods(s)).toEqual(['sync']);
-    expect(result.steps).toHaveLength(1);
+    await expect(handle(s).claimYield()).rejects.toMatchObject({ reason: 'nothing_to_claim' });
+    expect(methods(s)).toEqual([]);
   });
 
   it('ensureTrustlines resolves the issuer and reports a no-op as null', async () => {

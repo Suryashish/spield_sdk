@@ -3,7 +3,7 @@
 TypeScript SDK for **Spield** on Stellar: lock a fixed rate, trade yield, and redeem at maturity,
 on Blend USDC series and tokenized-Treasury (USTRY) series, through one small API.
 
-`v0.6.0` · Stellar **mainnet** and **Testnet** · Node 22+ and modern browsers · ESM + CJS + type declarations
+`v0.6.1` · Stellar **mainnet** and **Testnet** · Node 22+ and modern browsers · ESM + CJS + type declarations
 
 ## Install
 
@@ -33,18 +33,21 @@ const spield = new SpieldClient({ signer: new KeypairSigner(keypair) });
 await spield.loadSeries();             // picks up series launched after this SDK version
 const series = spield.ustrySeries();
 
-// 3. Add the USTRY trustline, then swap 100 XLM for USTRY on the Stellar DEX.
+// 3. Add the USTRY trustline, then swap 100 XLM for USTRY on the Stellar DEX. The swap is bounded:
+//    destMin is the best path's quoted USTRY minus 1%, so a price move before it lands cancels it.
 await series.ensureTrustlines();
 const horizon = new Horizon.Server('https://horizon-testnet.stellar.org');
 const USTRY = new Asset('USTRY', 'GC3CW7EDYRTWQ635VDIGY6S4ZUF5L6TQ7AA4MWS7LEQDBLUSZXV7UPS4');
 const [route] = (await horizon.strictSendPaths(Asset.native(), '100', [USTRY]).call()).records;
+if (!route) throw new Error('No XLM to USTRY path on the DEX right now');
+const destMin = (Number(route.destination_amount) * 0.99).toFixed(7); // quote minus 1% tolerance
 const swap = new TransactionBuilder(await horizon.loadAccount(keypair.publicKey()), {
   fee: '1000',
   networkPassphrase: Networks.TESTNET,
 })
   .addOperation(Operation.pathPaymentStrictSend({
     sendAsset: Asset.native(), sendAmount: '100', destination: keypair.publicKey(), destAsset: USTRY,
-    destMin: '0.0000001',
+    destMin,
     path: route.path.map((a) => (a.asset_type === 'native' ? Asset.native() : new Asset(a.asset_code!, a.asset_issuer!))),
   }))
   .setTimeout(60)
@@ -192,7 +195,7 @@ amounts are token units (on USTRY, one PT or YT is $1 of USD face).
 | Go long yield | `quoteBuyYt({ yt })` | `buyYt({ yt })` |
 | Exit a yield position | `quoteSellYt({ yt })` | `sellYt({ yt })` |
 | Get the asset back | `getPosition().redeemable` | `redeem({ pt? })` (with no `pt`: everything, including loose SR or USTRY receipts) |
-| Collect accrued yield | `getPosition().claimableYield` | `claimYield()` |
+| Collect accrued yield | `getPosition().claimableYield` (USTRY: `claimableYieldAfterSync`, see below) | `claimYield()` |
 | Set up trustlines ahead of time | | `ensureTrustlines()` |
 | Will it work, and how many signatures? | | `preview(action, input)` (nothing is signed or sent) |
 | Static facts (id, asset, maturity, status), no network call | | `summary()` |
@@ -228,6 +231,16 @@ if (ustry.source === 'ustry') await ustry.getNav();  // { priceUsd, updatedAt, f
 New USTRY entering a series is priced by the NAV feed, so actions that mint new PT and YT pause while
 the feed is stale. Exits (selling, redeeming, claiming) never wait on the feed. `getInfo().actions`
 and `getInfo().warnings` tell you which state the series is in.
+
+**USTRY PT pays USTRY, not a fixed dollar amount.** A PT redeems for `face / NAV` USTRY at the
+series' high-water NAV, so `fixedApyPct` and `payoutAtMaturity` are dollar figures only if NAV is not
+below its high-water mark at maturity. After a drawdown the same USTRY is worth fewer dollars. Nothing
+here guarantees dollars.
+
+**Two claimable-yield numbers.** A series can be behind its NAV feed: published prices are folded in
+by the next trade, `sync` or claim. `getPosition().claimableYield` is what the stored state would pay
+with no sync. `getPosition().claimableYieldAfterSync` (USTRY only) is what `claimYield()` actually
+pays, because it syncs first. They are equal when the series is up to date.
 
 ## Things worth knowing
 
@@ -351,7 +364,7 @@ try {
 | `no_liquidity` | The pool cannot fill that size |
 | `slippage` | A minimum above the current price, or the price moved past the limit |
 | `series_matured` | Trading is closed: redeem and claim instead |
-| `cap_reached` / `paused` | The deposit cap is full; a contract is paused or not accepting this now |
+| `cap_reached` / `paused` | A deposit cap is full (USTRY: the split cap on new PT/YT); a contract is paused or not accepting this now |
 | `nav_stale` / `not_finalized` | USTRY: the NAV is too old to mint; matured but not yet finalized |
 | `vault_unavailable` | The fixed-rate vault is not taking deposits (loss, rate guard, capacity) |
 | `no_signer` / `wallet_rejected` / `wallet_error` | No signer configured; the user declined in the wallet; the wallet failed (locked, unavailable, unusable response) |

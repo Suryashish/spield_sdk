@@ -1,6 +1,6 @@
 import { Keypair } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
-import { SpieldConfigurationError, SpieldValidationError } from '../../src/errors';
+import { SpieldConfigurationError, SpieldContractError, SpieldRpcError, SpieldValidationError } from '../../src/errors';
 import { UstryMarketClient } from '../../src/ustry/market-client';
 import { UstrySeriesClient, claimableYield, type UstryHolding } from '../../src/ustry/series-client';
 import { tokenAmount } from '../../src/amount';
@@ -25,6 +25,7 @@ describe('UstrySeriesClient', () => {
     const cfg = await series.getConfig();
     expect(cfg).toMatchObject({ paused: false, expiry: USTRY_CONFIG.expiry, maxAge: 46_800, grace: 259_200, maxAprBps: 2000 });
     expect(cfg.cap.raw).toBe(10_000_000_000n);
+    expect(cfg.splitCap).toBeNull(); // the default fixture is an older, single-cap series
     expect(cfg.tokens).toEqual({ receipt: C.receipt, pt: C.pt, yt: C.yt });
     const status = await series.getStatus();
     expect(status.state.factor).toBe(FACTOR);
@@ -34,6 +35,38 @@ describe('UstrySeriesClient', () => {
     const h = await series.getHolding(OWNER);
     expect([h.receipt.raw, h.pt.raw, h.yt.raw, h.factor, h.accrued.raw]).toEqual([1n, 2n, 3n, 4n, 5n]);
     expect((await series.getClaimBalance(OWNER, 'yt')).raw).toBe(3n);
+  });
+
+  it('reads split_cap on a series that has it', async () => {
+    const { series, chain } = setup();
+    chain.world.cfg.splitCap = 4_000_000_000n;
+    const cfg = await series.getConfig();
+    expect(cfg.cap.raw).toBe(10_000_000_000n);
+    expect(cfg.splitCap?.raw).toBe(4_000_000_000n);
+    expect(cfg.splitCap?.symbol).toBe('USTRY');
+    expect(chain.reads.map((r) => r.method).sort()).toEqual(['config', 'split_cap']);
+  });
+
+  it('maps a missing split_cap function to null, in the host and SDK wordings, but rethrows any other failure', async () => {
+    const { series, chain } = setup();
+    expect((await series.getConfig()).splitCap).toBeNull(); // fake: Error(WasmVm, MissingValue)
+    const read = chain.read.bind(chain);
+    const failWith = (make: () => Error) => {
+      chain.read = (async (contract: string, method: string, args: unknown[] = []) => {
+        if (method === 'split_cap') throw make();
+        return read(contract, method, args);
+      }) as never;
+    };
+    // The SDK's own error: a rewritten message with the raw simulation text as `cause`.
+    failWith(() => new SpieldContractError('split_cap simulation failed', 'HostError: Error(WasmVm, MissingValue)\n invoking unknown export'));
+    expect((await series.getConfig()).splitCap).toBeNull();
+    // An outage must not be mistaken for an older series.
+    failWith(() => new SpieldRpcError('split_cap: the RPC at https://x failed: 503'));
+    await expect(series.getConfig()).rejects.toBeInstanceOf(SpieldRpcError);
+    failWith(() => new SpieldContractError('split_cap failed with contract error #14.', 'HostError: Error(Contract, #14)'));
+    await expect(series.getConfig()).rejects.toBeInstanceOf(SpieldContractError);
+    failWith(() => new Error('socket hang up'));
+    await expect(series.getConfig()).rejects.toThrow('socket hang up');
   });
 
   it('encodes the user-facing writes with the contract argument order', async () => {
@@ -64,6 +97,61 @@ describe('UstrySeriesClient', () => {
     expect(chain.writes[0]).toMatchObject({ contract: C.yt, method: 'transfer', args: [OWNER, to, 10_000_000n] });
     await series.transferClaim({ kind: 'pt', to, amount: '2' });
     expect(chain.writes[1].contract).toBe(C.pt);
+  });
+
+  it('refuses to send claims to any of the series\' own contracts, for every kind', async () => {
+    const { series, chain } = setup();
+    const targets = { series: C.series, market: C.market!, oracle: C.oracle, receipt: C.receipt, pt: C.pt, yt: C.yt, asset: C.asset };
+    for (const [name, to] of Object.entries(targets)) {
+      for (const kind of ['receipt', 'pt', 'yt'] as const) {
+        const err = await series.transferClaim({ kind, to, amount: '1' }).catch((e) => e);
+        expect(err, `${kind} to ${name}`).toBeInstanceOf(SpieldValidationError);
+        expect(err.reason).toBe('invalid_input');
+        expect(err.message).toMatch(/cannot be recovered/);
+      }
+    }
+    expect(chain.writes).toHaveLength(0);
+  });
+
+  it('syncs first when moving YT and the series is behind, but not for PT or receipts', async () => {
+    const { series, chain } = setup();
+    chain.world.status.synced = false;
+    chain.world.statusFactor = chain.world.state.factor - chain.world.state.factor / 1000n;
+    const to = Keypair.random().publicKey();
+    await series.transferClaim({ kind: 'yt', to, amount: '1' });
+    expect(chain.writes.map((w) => [w.contract, w.method])).toEqual([[C.series, 'sync'], [C.yt, 'transfer']]);
+    chain.writes.length = 0;
+    await series.transferClaim({ kind: 'pt', to, amount: '1' });
+    await series.transferClaim({ kind: 'receipt', to, amount: '1' });
+    expect(chain.writes.map((w) => w.method)).toEqual(['transfer', 'transfer']);
+  });
+
+  it('does not sync a YT transfer when the series is behind but the factor would not move', async () => {
+    const { series, chain } = setup();
+    chain.world.status.synced = false;
+    await series.transferClaim({ kind: 'yt', to: Keypair.random().publicKey(), amount: '1' });
+    expect(chain.writes.map((w) => w.method)).toEqual(['transfer']);
+  });
+
+  it('does not sync a YT transfer when the series is up to date or finalized', async () => {
+    const { series, chain } = setup();
+    const to = Keypair.random().publicKey();
+    await series.transferClaim({ kind: 'yt', to, amount: '1' });
+    expect(chain.writes.map((w) => w.method)).toEqual(['transfer']);
+    chain.writes.length = 0;
+    chain.world.status.synced = false;
+    chain.world.state.finalized = true;
+    await series.transferClaim({ kind: 'yt', to, amount: '1' });
+    expect(chain.writes.map((w) => w.method)).toEqual(['transfer']);
+  });
+
+  it('reads claimable yield on both bases', async () => {
+    const { series, chain } = setup();
+    chain.world.status.synced = false;
+    chain.world.statusFactor = FACTOR - 10n ** 15n;
+    chain.world.holding = { receipt: 0n, pt: 0n, yt: 10_000_000_000n, factor: FACTOR, accrued: 7n };
+    expect((await series.getClaimableYield(OWNER)).raw).toBe(7n);
+    expect((await series.getClaimableYieldAfterSync(OWNER)).raw).toBe(7n + (10_000_000_000n * 10n ** 15n) / 10n ** 18n);
   });
 
   it('validates amounts before sending anything', async () => {

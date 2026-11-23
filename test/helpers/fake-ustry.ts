@@ -15,12 +15,15 @@ export const START = USTRY_CONFIG.expiry - 10 * 86_400;
 
 export type World = {
   now: number;
-  cfg: { paused: boolean; cap: bigint; expiry: number; max_age: bigint; grace: bigint };
+  /** `splitCap: null` models an older series with no `split_cap` view: reading it fails as a missing function. */
+  cfg: { paused: boolean; cap: bigint; splitCap: bigint | null; expiry: number; max_age: bigint; grace: bigint };
   state: {
     finalized: boolean; factor: bigint; high_water: bigint; receipts: bigint; backing: bigint; face: bigint;
     total_yt: bigint; obsPrice: bigint; obsAt: number;
   };
   status: { oracle_ok: boolean; fresh: boolean; entry_open: boolean; finalizable: boolean; synced: boolean };
+  /** When set, `status().state.factor` is this (a simulated fold ahead of the stored state). */
+  statusFactor?: bigint;
   holding: { receipt: bigint; pt: bigint; yt: bigint; factor: bigint; accrued: bigint };
   custody: bigint;
   /** `null` = no trustline: the asset contract reverts with #13 on a balance read. */
@@ -41,7 +44,7 @@ export type World = {
 
 export const defaultWorld = (): World => ({
   now: START,
-  cfg: { paused: false, cap: 10_000_000_000n, expiry: USTRY_CONFIG.expiry, max_age: 46_800n, grace: 259_200n },
+  cfg: { paused: false, cap: 10_000_000_000n, splitCap: null, expiry: USTRY_CONFIG.expiry, max_age: 46_800n, grace: 259_200n },
   state: {
     finalized: false, factor: FACTOR, high_water: 110_827_600n,
     receipts: 387_068_936n, backing: 3_040_977_007n, face: 3_370_162_498n, total_yt: 3_370_162_498n,
@@ -107,8 +110,15 @@ export class FakeUstryChain {
             tokens: [C.receipt, C.pt, C.yt], paused: w.cfg.paused, cap: w.cfg.cap, expiry: BigInt(w.cfg.expiry),
             max_age: w.cfg.max_age, grace: w.cfg.grace, max_apr_bps: 2000, window: 16,
           } as T;
+        case 'split_cap':
+          if (w.cfg.splitCap === null) throw new Error('split_cap failed: HostError: Error(WasmVm, MissingValue)');
+          return w.cfg.splitCap as T;
         case 'state': return stateObj(w) as T;
-        case 'status': return { state: stateObj(w), boundary_seen: false, ...w.status } as T;
+        case 'status':
+          return {
+            state: w.statusFactor === undefined ? stateObj(w) : { ...stateObj(w), factor: w.statusFactor },
+            boundary_seen: false, ...w.status,
+          } as T;
         case 'balance': return { ...w.holding } as T;
         case 'claim_balance': return ([w.holding.receipt, w.holding.pt, w.holding.yt][Number(native[1])]) as T;
       }

@@ -377,10 +377,10 @@ export class SpieldClient {
   }
 
   /**
-   * Settle everything matured for the signer's wallet: redeem PT (and, on USTRY, finalize first and
-   * withdraw unsplit receipts), claim accrued yield, and redeem matured fixed-rate vault receipts,
-   * across every matured series. Runs one transaction at a time (one account's transactions must
-   * be sequential) and never stops at a failure: each attempt is reported in `steps` with its reason.
+   * Settle everything matured for the signer's wallet: redeem PT (and, on USTRY, sync if the series is
+   * behind its feed, then finalize, and withdraw unsplit receipts), claim accrued yield, and redeem
+   * matured fixed-rate vault receipts, across every matured series. Runs one transaction at a time
+   * (one account's transactions must be sequential) and never stops at a failure: each attempt is reported in `steps` with its reason.
    * For a bot, run it on a schedule; when nothing matured is held, `steps` is empty.
    */
   async redeemMatured(
@@ -427,7 +427,8 @@ export class SpieldClient {
       if (position.redeemable.raw > 0n) await attempt('redeem', (onProgress) => s.redeem({ signer, onProgress }));
       // Read again: redeeming (and, on USTRY, finalizing) can change what is claimable.
       const afterRedeem = position.redeemable.raw > 0n && !stoppedBy ? await read() : position;
-      if (afterRedeem && afterRedeem.claimableYield.raw > 0n) {
+      // On USTRY, claimYield() syncs first, so it can pay yield the stored state does not show yet.
+      if (afterRedeem && (afterRedeem.claimableYieldAfterSync ?? afterRedeem.claimableYield).raw > 0n) {
         await attempt('claimYield', (onProgress) => s.claimYield({ signer, onProgress }));
       }
       if (s.source === 'blend' && afterRedeem) {

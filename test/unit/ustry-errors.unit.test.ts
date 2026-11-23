@@ -18,8 +18,11 @@ describe('ustryErrorResolver', () => {
   it('maps series errors by code when the series reverted', () => {
     expect(resolve(failure(C.series, 7), 'deposit_split')).toMatch(/NAV is older than the series allows/);
     expect(resolve(failure(C.series, 8), 'finalize')).toMatch(/no NAV sample after expiry/);
+    expect(resolve(failure(C.series, 8), 'finalize')).not.toMatch(/by itself/);
+    expect(resolve(failure(C.series, 8), 'finalize')).toMatch(/Anyone can finalize it once the grace period ends/);
+    expect(resolve(failure(C.series, 16), 'redeem')).toMatch(/Anyone can finalize it/);
     expect(resolve(failure(C.series, 12), 'redeem')).toMatch(/holds less USTRY than it owes.*clawback/);
-    expect(resolve(failure(C.series, 15), 'split')).toMatch(/cap is reached/);
+    expect(resolve(failure(C.series, 15), 'split')).toMatch(/cap is reached.*receipt cap.*split cap/);
     expect(resolve(failure(C.series, 10), 'redeem')).toMatch(/below your minimum/);
     expect(resolve(failure(C.series, 3), 'redeem')).toMatch(/equal amount of YT/);
   });
@@ -39,7 +42,7 @@ describe('ustryErrorResolver', () => {
     expect(resolve(sacOverflow, 'buy_yt_exact_out')).toMatch(/USTRY contract error #12/);
     // The market re-raised the series' #15 as its own #124; the root cause names the series.
     const wrapped = failure(C.series, 15, { contract: C.market!, code: 128 });
-    expect(resolve(wrapped, 'buy_yt_exact_out')).toMatch(/deposit cap/);
+    expect(resolve(wrapped, 'buy_yt_exact_out')).toMatch(/split cap/);
   });
 
   it('turns USTRY token failures into actionable messages', () => {

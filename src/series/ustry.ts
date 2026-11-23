@@ -29,6 +29,7 @@ import {
   UstrySeriesClient,
   claimableYield,
   navPriceUsd,
+  syncMovesFactor,
   type UstrySeriesChainConfig,
   type UstrySeriesStatus,
   type UstryState,
@@ -79,11 +80,25 @@ const ok = <T>(r: PromiseSettledResult<T> | undefined): T | undefined =>
 const reason = (r: PromiseSettledResult<unknown>): string =>
   r.status === 'rejected' ? (r.reason instanceof Error ? r.reason.message : String(r.reason)) : '';
 
-/** Room left under the series' deposit cap, in USTRY base units. */
-const headroomOf = (cfg: UstrySeriesChainConfig, state: UstryState): bigint => {
-  const outstanding = state.receipts.raw + state.backing.raw;
-  return cfg.cap.raw > outstanding ? cfg.cap.raw - outstanding : 0n;
-};
+const room = (cap: bigint, used: bigint): bigint => (cap > used ? cap - used : 0n);
+
+/**
+ * Room left for minting PT and YT (`split`, `deposit_split` and every YT buy), in USTRY base units.
+ * A series with a split cap limits `backing` alone. An older series has one cap over `receipts +
+ * backing` for every entry.
+ */
+const splitHeadroomOf = (cfg: UstrySeriesChainConfig, state: UstryState): bigint =>
+  cfg.splitCap
+    ? room(cfg.splitCap.raw, state.backing.raw)
+    : room(cfg.cap.raw, state.receipts.raw + state.backing.raw);
+
+/**
+ * Room left for a plain `deposit` (unsplit receipts), in USTRY base units. A series with a split cap
+ * limits `receipts` alone. An older series uses the one cap over `receipts + backing`. The high-level
+ * handle never makes a plain deposit, so this is for callers of the low-level client.
+ */
+export const receiptHeadroomOf = (cfg: UstrySeriesChainConfig, state: UstryState): bigint =>
+  cfg.splitCap ? room(cfg.cap.raw, state.receipts.raw) : room(cfg.cap.raw, state.receipts.raw + state.backing.raw);
 
 const hours = (secs: number) => {
   const h = secs / 3600;
@@ -113,10 +128,17 @@ const entryClosedReason = (
   if (status.state.lastObservation.price < status.state.highWater) {
     return 'NAV is below its previous high, so the series is not minting new YT. PT trades and YT sales still work.';
   }
-  if (headroom !== null && headroom <= 0n) return 'The series deposit cap is reached, so no new YT can be minted.';
+  if (headroom !== null && headroom <= 0n) {
+    return cfg?.splitCap
+      ? 'The series split cap is reached, so no new PT or YT can be minted.'
+      : 'The series deposit cap is reached, so no new YT can be minted.';
+  }
   if (!status.entryOpen) return 'The series is not accepting new deposits right now, so buying YT is closed.';
   return null;
 };
+
+/** Sync before a grace-path finalize from this long before the boundary (see `redeem`). */
+const GRACE_SYNC_MARGIN_SECS = 3_600;
 
 class UstrySeriesHandle implements UstrySeries {
   private readonly soroban: SorobanClient;
@@ -295,8 +317,9 @@ class UstrySeriesHandle implements UstrySeries {
     const outstanding = state ? state.receipts.raw + state.backing.raw : 0n;
     const held = ok(custodyR)?.raw;
     const frozen = state !== undefined && held !== undefined && held < outstanding;
-    const headroom = cfg && state ? headroomOf(cfg, state) : null;
+    const headroom = cfg && state ? splitHeadroomOf(cfg, state) : null;
 
+    const depositCap = cfg ? (cfg.splitCap ?? cfg.cap) : undefined;
     const marketPaused = ok(mPausedR) ?? false;
     const poolCustodyOk = ok(poolCustodyR) ?? true;
     const hasPool = Boolean(reserves && reserves.ptReserve.raw > 0n && reserves.assetReserve.raw > 0n);
@@ -342,7 +365,7 @@ class UstrySeriesHandle implements UstrySeries {
       warnings.push(
         status.finalizable
           ? 'This series has matured. The first redeem() also finalizes it.'
-          : `This series has matured but is not finalized: it needs a NAV sample published after expiry, or it finalizes by itself ${cfg ? `after ${dateOf(cfg.expiry + cfg.grace)}` : 'once the grace period ends'}. PT redeems after that.`,
+          : `This series has matured but is not finalized: it needs a NAV sample published after expiry, or the grace period to end${cfg ? ` (${dateOf(cfg.expiry + cfg.grace)})` : ''}, after which anyone can finalize it and redeem() does that for you. PT redeems after that.`,
       );
     }
     if (matured && finalized) warnings.push('This series has matured. Redeem PT for USTRY and claim any yield.');
@@ -363,8 +386,10 @@ class UstrySeriesHandle implements UstrySeries {
       ptPrice: hasPrice ? (Number(ptPrice12) / 1e12) * (Number(factor) / Number(USTRY_FACTOR_SCALE)) : null,
       liquidity: this.amount(pool, 'USTRY'),
       tvl: this.amount(outstanding, 'USTRY'),
-      // A zero or i128-max cap means uncapped, reported as null like Blend series.
-      depositCap: cfg && cfg.cap.raw > 0n && cfg.cap.raw < (1n << 127n) - 1n ? cfg.cap : null,
+      // The cap that gates this handle's entry path: buying YT mints through `deposit_split`, so it is
+      // the split cap (the one cap over receipts + backing on an older series). A zero or i128-max
+      // cap means uncapped, reported as null like Blend series. `depositHeadroom` is room under it.
+      depositCap: depositCap && depositCap.raw > 0n && depositCap.raw < (1n << 127n) - 1n ? depositCap : null,
       depositHeadroom: headroom === null ? null : this.amount(headroom, 'USTRY'),
       fixedRateVaultPct: null,
       paused: Boolean(cfg?.paused) || marketPaused,
@@ -393,6 +418,8 @@ class UstrySeriesHandle implements UstrySeries {
     const settled = matured || state.finalized;
     const ptPrice12 = ok(priceR)?.raw ?? 0n;
     const claimable = claimableYield(holding, state);
+    // What claimYield() pays: it syncs first, so it reads the status' simulated fold, not the stored state.
+    const claimableAfterSync = status ? claimableYield(holding, status.state) : undefined;
 
     const pt = holding.pt.raw;
     const yt = holding.yt.raw;
@@ -425,6 +452,7 @@ class UstrySeriesHandle implements UstrySeries {
       pt: holding.pt,
       yt: holding.yt,
       claimableYield: this.amount(claimable, 'USTRY'),
+      ...(claimableAfterSync === undefined ? {} : { claimableYieldAfterSync: this.amount(claimableAfterSync, 'USTRY') }),
       lp,
       fixedRateReceipts: [],
       redeemable: this.amount(redeemable, 'USTRY'),
@@ -440,7 +468,9 @@ class UstrySeriesHandle implements UstrySeries {
    * `payoutAtMaturity` is in USTRY at today's high-water NAV: PT is a claim on USD face, so the USTRY
    * it finally pays is `face / NAV at maturity`, a little less if NAV rises first. `fixedApyPct` is the
    * USD-terms rate this purchase locks in (the same number either way): the buyer pays `amountIn`
-   * USTRY (worth `amountIn * NAV` dollars) for `ptOut` dollars of face at maturity.
+   * USTRY (worth `amountIn * NAV` dollars) for `ptOut` dollars of face at maturity. The dollar rate
+   * holds assuming NAV is not below its high-water mark at maturity, because PT pays a USTRY amount;
+   * after a drawdown that USTRY is worth fewer dollars.
    */
   async quoteBuyPt(input: { amount: AmountInput }): Promise<PtBuyQuote> {
     const amountIn = this.parse(input.amount);
@@ -593,17 +623,22 @@ class UstrySeriesHandle implements UstrySeries {
   /**
    * Before maturity: combines PT with an equal amount of YT. After maturity: finalizes the series
    * first when it has not been (a permissionless transaction, run as an extra step), then redeems PT
-   * alone. `pt` defaults to everything redeemable. With no `pt`, unsplit receipts (sUSTRY) are
+   * alone. When finalizing on the grace path (from an hour before `expiry + grace`) and the series is
+   * behind its NAV feed in a way that moves the factor (see `syncMovesFactor`), a `sync` step runs before `finalize`: that path
+   * freezes the stored state without reading the feed, so an unsynced finalize would drop yield
+   * published before expiry. Before the grace period ends, finalize folds the feed itself. `pt` defaults to everything
+   * redeemable. With no `pt`, unsplit receipts (sUSTRY) are
    * withdrawn too. Never reads the NAV feed, so a stale NAV does not block it.
    */
   async redeem(input: { pt?: AmountInput } & TradeOptions = {}): Promise<ActionResult> {
     const bps = assertSlippageBps(input.slippageBps ?? 100);
     const explicit = input.pt === undefined ? undefined : this.parse(input.pt);
     const { signer, owner } = await this.signerOf(input);
-    const [cfg, status, holding] = await Promise.all([
+    const [cfg, status, holding, stored] = await Promise.all([
       this.series.getConfig(),
       this.series.getStatus(),
       this.series.getHolding(owner),
+      this.series.getState(),
     ]);
     const matured = this.now() >= cfg.expiry;
     const pt = holding.pt.raw;
@@ -613,7 +648,7 @@ class UstrySeriesHandle implements UstrySeries {
     const ptWanted = explicit !== undefined ? explicit > 0n : pt > 0n;
     if (needsFinalize && !status.finalizable && ptWanted) {
       throw new SpieldValidationError(
-        `${this.config.name} cannot be finalized yet: it needs a NAV sample published after expiry, or it finalizes by itself after ${dateOf(cfg.expiry + cfg.grace)}. PT redeems after that.`,
+        `${this.config.name} cannot be finalized yet: it needs a NAV sample published after expiry, or the grace period to end (${dateOf(cfg.expiry + cfg.grace)}), after which anyone can finalize it and redeem() does that for you. PT redeems after that.`,
         undefined,
         'not_finalized',
       );
@@ -642,7 +677,15 @@ class UstrySeriesHandle implements UstrySeries {
     }
 
     const steps: ActionStep[] = [];
-    if (needsFinalize && face > 0n) steps.push({ name: 'finalize', run: () => this.series.finalize({ signer }) });
+    if (needsFinalize && face > 0n) {
+      // Before the grace period ends, finalize folds the feed itself, so a sync would only cost the
+      // user a signature. On the grace path it reads no feed, so unfolded pre-expiry prints would be
+      // lost for good: sync first. The hour of margin covers a transaction that lands after the
+      // boundary although it was built before it.
+      const gracePath = this.now() >= cfg.expiry + cfg.grace - GRACE_SYNC_MARGIN_SECS;
+      if (gracePath && syncMovesFactor(status, stored)) steps.push({ name: 'sync', run: () => this.series.sync({ signer }) });
+      steps.push({ name: 'finalize', run: () => this.series.finalize({ signer }) });
+    }
     if (face > 0n) {
       steps.push({
         name: 'redeem',
@@ -671,7 +714,7 @@ class UstrySeriesHandle implements UstrySeries {
     ]);
     const claimable = claimableYield(holding, state);
     // claim_yield pays what the stored state has folded; a published-but-unfolded NAV adds more.
-    const canSync = !status.synced && !state.finalized && holding.yt.raw > 0n;
+    const canSync = holding.yt.raw > 0n && syncMovesFactor(status, state);
     if (claimable === 0n && !canSync) {
       throw new SpieldValidationError('There is no yield to claim yet.', undefined, 'nothing_to_claim');
     }
@@ -719,7 +762,7 @@ class UstrySeriesHandle implements UstrySeries {
     const [statusR, cfgR] = await Promise.allSettled([this.series.getStatus(), this.series.getConfig()]);
     const status = ok(statusR);
     const cfg = ok(cfgR);
-    const headroom = cfg && status ? headroomOf(cfg, status.state) : null;
+    const headroom = cfg && status ? splitHeadroomOf(cfg, status.state) : null;
     const reason = status && (!status.oracleOk || !status.fresh)
       ? 'nav_stale'
       : headroom !== null && headroom <= 0n

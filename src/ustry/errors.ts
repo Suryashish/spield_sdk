@@ -10,15 +10,15 @@ const SERIES_ERRORS: Record<number, string> = {
   5: 'The series has not matured yet.',
   6: 'The NAV feed could not be read, so new deposits are closed. Redeeming, claiming and selling YT do not need it.',
   7: 'The NAV is older than the series allows, so new deposits and YT purchases are closed until a fresh price is published. PT trades, YT sales, redemptions and claims still work.',
-  8: 'The series cannot finalize yet: no NAV sample after expiry has been published. It finalizes by itself once the grace period ends.',
+  8: 'The series cannot finalize yet: no NAV sample after expiry has been published. Anyone can finalize it once the grace period ends, and series.redeem() does that for you.',
   9: 'NAV is below its previous high, so the series is not accepting new deposits. Exits still work.',
   10: 'The output fell below your minimum and the transaction was reverted.',
   11: 'The amount is out of range, or too small to convert at the current NAV.',
   12: 'The series holds less USTRY than it owes (likely an issuer clawback), so it pays nothing out until the shortfall is restored.',
   13: 'The series is not bound to its receipt, PT and YT tokens.',
   14: 'The series is paused for new deposits. Exits still work.',
-  15: 'The series deposit cap is reached, so no new PT or YT can be minted.',
-  16: 'The series has not been finalized yet. Call redeem(), which finalizes first.',
+  15: 'A series cap is reached: plain deposits (receipt cap) or new PT/YT and YT buys (split cap). Exits still work.',
+  16: 'The series has not been finalized yet. Anyone can finalize it once it is finalizable; series.redeem() finalizes first for you.',
 };
 
 /**
@@ -42,7 +42,7 @@ const MARKET_ERRORS: Record<number, string> = {
   121: 'The NAV is stale, so YT cannot be bought until a fresh price is published. PT trades and YT sales still work.',
   122: 'NAV is below its previous high, so the series is not minting new YT. PT trades and YT sales still work.',
   123: 'The series is paused for new deposits, so YT cannot be bought. Everything else still works.',
-  124: 'The series deposit cap is reached, so no new YT can be minted.',
+  124: 'The series cap on new PT and YT (the split cap) is reached, so no new YT can be minted.',
   125: 'The series holds less USTRY than it owes (likely an issuer clawback). YT trades are frozen until it is restored.',
   126: 'The pool holds less than its recorded reserves (likely an issuer clawback). Trading is frozen; liquidity withdrawals are paid pro-rata from what is held.',
   127: 'This market is not bound to a valid series.',

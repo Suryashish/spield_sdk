@@ -88,8 +88,19 @@ export type SeriesPosition = {
   assetBalance: TokenAmount;
   pt: TokenAmount;
   yt: TokenAmount;
-  /** Accrued yield claimable with `claimYield()`, in the series asset. */
+  /**
+   * Yield a claim would pay from the series' stored state, in the series asset, with no sync first.
+   * On USTRY this is lower than `claimableYieldAfterSync` while the series is behind its NAV feed.
+   * `estimatedValue` and `redeemable` use this same stored basis.
+   */
   claimableYield: TokenAmount;
+  /**
+   * USTRY only (absent on Blend series, and when the series status could not be read): the yield
+   * `claimYield()` actually pays, because it runs a `sync` first that folds in every published NAV
+   * sample. Equal to `claimableYield` when the series is synced or finalized. The total value
+   * (`estimatedValue`) is roughly the same on either basis: a sync moves value from PT to yield.
+   */
+  claimableYieldAfterSync?: TokenAmount;
   /** Liquidity-provider position, `null` when the wallet holds no LP shares. */
   lp: { shares: TokenAmount; value: TokenAmount } | null;
   /** Blend only; `[]` for USTRY. */
@@ -110,9 +121,15 @@ export type PtBuyQuote = {
   /**
    * What the PT pays if held to maturity, in the series asset. Blend PT redeems 1:1 for USDC. USTRY
    * PT is USD face, so this is valued at today's NAV; the USTRY actually paid falls slightly if NAV rises.
+   * It is a USTRY amount, so its dollar value equals the face only if NAV is not below its high-water
+   * mark at maturity; after a drawdown the same USTRY is worth fewer dollars.
    */
   payoutAtMaturity: TokenAmount;
-  /** The fixed APY this purchase locks in (in USD terms for USTRY), net of price impact, as a percentage. */
+  /**
+   * The fixed APY this purchase locks in (in USD terms for USTRY), net of price impact, as a percentage.
+   * For USTRY the dollar rate holds assuming NAV is not below its high-water mark at maturity, since PT
+   * pays a USTRY amount; a drawdown at maturity pays fewer dollars than this rate implies.
+   */
   fixedApyPct: number;
 };
 

@@ -1,5 +1,6 @@
 import { assertNonNegativeAmount, assertPositiveAmount, tokenAmount } from '../amount';
 import type { UstrySeriesConfig } from '../config';
+import { SpieldValidationError } from '../errors';
 import { signerAddress } from '../internal';
 import type { SpieldSigner } from '../signer';
 import { addr, i128, toBig, toNum, u32, type SorobanClient } from '../soroban';
@@ -46,8 +47,19 @@ export type UstrySeriesChainConfig = {
   /** After expiry, finalization stops waiting for a NAV sample after this many seconds. */
   grace: number;
   maxAprBps: number;
-  /** Ceiling on receipts plus backing, in USTRY. */
+  /**
+   * The cap on plain `deposit`, in USTRY. On a series that has a split cap (`splitCap` is not
+   * `null`) it limits unsplit receipts only: a plain deposit needs `receipts + amount <= cap`.
+   * On an older series (`splitCap` is `null`) it is the one cap over `receipts + backing`, and
+   * `split`, `deposit_split` and YT buys count against it as well.
+   */
   cap: TokenAmount;
+  /**
+   * The cap on minting PT and YT, in USTRY: `split`, `deposit_split` and every YT buy (which mints
+   * through `deposit_split`) need `backing + amount <= splitCap`. `null` for an older series that
+   * has no `split_cap` view; those use the single `cap` over `receipts + backing`.
+   */
+  splitCap: TokenAmount | null;
   tokens: { receipt: string; pt: string; yt: string } | null;
 };
 
@@ -75,6 +87,18 @@ export type UstryHolding = {
   accrued: TokenAmount;
 };
 
+/**
+ * Whether a failed read means "this contract has no such function" (an older WASM), as opposed to
+ * any other failure. The host reports a call to an export the module lacks as `Error(WasmVm,
+ * MissingValue)`, with an "invoking unknown export" diagnostic. The message and the raw cause are
+ * both checked, because the SDK rewrites the message and keeps the raw simulation text as `cause`.
+ */
+export const isMissingFunction = (err: unknown): boolean => {
+  const pattern = /WasmVm, MissingValue|invoking unknown export|non-existent contract function/i;
+  const text = (v: unknown) => (typeof v === 'string' ? v : v instanceof Error ? v.message : '');
+  return pattern.test(text(err)) || pattern.test(text((err as { cause?: unknown } | null)?.cause));
+};
+
 const parseState = (raw: any, decimals: number): UstryState => ({
   totalYt: tokenAmount(toBig(raw.total_yt), 'YT', decimals),
   highWater: toBig(raw.high_water),
@@ -91,6 +115,14 @@ const parseState = (raw: any, decimals: number): UstryState => ({
  * Yield a holding can claim right now: what is already credited, plus what the factor has fallen
  * by since it last settled. Mirrors `settle` + `claim_yield` (ustry-series lib.rs:863, 507).
  */
+/**
+ * Whether a `sync()` now would change what anyone is paid: the series is behind its feed, not
+ * finalized, and folding moves the factor. `synced` is also false when only the last observation
+ * moved, which changes no payout, so that alone is not worth a signature.
+ */
+export const syncMovesFactor = (status: Pick<UstrySeriesStatus, 'synced' | 'state'>, stored: Pick<UstryState, 'factor' | 'finalized'>): boolean =>
+  !status.synced && !stored.finalized && !status.state.finalized && status.state.factor !== stored.factor;
+
 export const claimableYield = (holding: UstryHolding, state: Pick<UstryState, 'factor'>): bigint => {
   const { factor: settledAt, yt, accrued } = holding;
   const fresh =
@@ -126,7 +158,15 @@ export class UstrySeriesClient {
   // ------------------------------------------------------------------ reads
 
   async getConfig(): Promise<UstrySeriesChainConfig> {
-    const raw = await this.soroban.read<any>(this.contract, 'config');
+    // `split_cap` does not exist on older series: only that failure means "single-cap series".
+    // Any other error (an RPC outage, a paused RPC) must surface, not be mistaken for an old series.
+    const [raw, rawSplit] = await Promise.all([
+      this.soroban.read<any>(this.contract, 'config'),
+      this.soroban.read<unknown>(this.contract, 'split_cap').catch((err: unknown) => {
+        if (isMissingFunction(err)) return null;
+        throw err;
+      }),
+    ]);
     const tokens = (raw.tokens ?? []) as string[];
     return {
       paused: Boolean(raw.paused),
@@ -137,6 +177,7 @@ export class UstrySeriesClient {
       grace: toNum(raw.grace),
       maxAprBps: Number(raw.max_apr_bps),
       cap: tokenAmount(toBig(raw.cap), 'USTRY', this.decimals),
+      splitCap: rawSplit === null || rawSplit === undefined ? null : tokenAmount(toBig(rawSplit), 'USTRY', this.decimals),
       tokens: tokens.length === 3 ? { receipt: tokens[0], pt: tokens[1], yt: tokens[2] } : null,
     };
   }
@@ -181,10 +222,23 @@ export class UstrySeriesClient {
     return tokenAmount(toBig(raw), kind === 'receipt' ? 'sUSTRY' : kind.toUpperCase(), this.decimals);
   }
 
-  /** Yield `claimYield` pays right now for `owner`, in USTRY. */
+  /**
+   * Yield a raw `claimYield()` call pays right now for `owner`, in USTRY: the stored state's basis, with
+   * no sync first. It is lower than `getClaimableYieldAfterSync` while the series is behind its feed.
+   */
   async getClaimableYield(owner: string): Promise<TokenAmount> {
     const [holding, state] = await Promise.all([this.getHolding(owner), this.getState()]);
     return tokenAmount(claimableYield(holding, state), 'USTRY', this.decimals);
+  }
+
+  /**
+   * Yield `owner` can collect after a `sync()`, in USTRY: the basis of `getStatus().state`, which
+   * already folds in every published NAV sample. The high-level `series.claimYield()` syncs first, so
+   * this is what it pays. Equals `getClaimableYield` when the series is synced or finalized.
+   */
+  async getClaimableYieldAfterSync(owner: string): Promise<TokenAmount> {
+    const [holding, status] = await Promise.all([this.getHolding(owner), this.getStatus()]);
+    return tokenAmount(claimableYield(holding, status.state), 'USTRY', this.decimals);
   }
 
   /** USD value of `amount` USTRY at the newest fresh NAV. Reverts (so rejects) when the NAV is stale. */
@@ -279,7 +333,16 @@ export class UstrySeriesClient {
   /**
    * Move receipts, PT or YT to another address. The series only lets its bound token contracts move
    * claims, so this calls the token's SEP-41 `transfer` (the series' `transfer_claim` is not callable
-   * by a wallet). Moving YT hands the receiver any yield not yet credited.
+   * by a wallet).
+   *
+   * Two safeguards:
+   * - A recipient that is one of this series' own contracts (series, market, oracle, receipt, PT, YT
+   *   or the USTRY asset) is refused with `SpieldValidationError` (`reason: 'invalid_input'`). Claims
+   *   sent to those addresses cannot be recovered.
+   * - For `kind: 'yt'`, when folding the NAV feed would move the factor (`syncMovesFactor`: behind,
+   *   not finalized, and a different factor), `sync()` runs first as its own transaction. Without it the sender would hand
+   *   the receiver yield that is published but not yet folded in. The call then needs two signatures
+   *   and returns the transfer's result.
    */
   async transferClaim(input: {
     kind: UstryClaimKind;
@@ -290,7 +353,29 @@ export class UstrySeriesClient {
     const signer = input.signer ?? this.signer;
     const owner = await signerAddress(signer);
     const amount = assertPositiveAmount(input.amount, this.decimals);
-    const token = this.config.contracts[input.kind];
+    const own = this.config.contracts;
+    const contracts: [string | undefined, string][] = [
+      [own.series, 'the series contract'],
+      [own.market, 'the market contract'],
+      [own.oracle, 'the NAV oracle contract'],
+      [own.receipt, 'the receipt token contract'],
+      [own.pt, 'the PT token contract'],
+      [own.yt, 'the YT token contract'],
+      [own.asset, 'the USTRY asset contract'],
+    ];
+    const hit = contracts.find(([address]) => address !== undefined && address === input.to);
+    if (hit) {
+      throw new SpieldValidationError(
+        `Cannot send ${input.kind === 'receipt' ? 'receipts' : input.kind.toUpperCase()} to ${hit[1]} (${input.to}): tokens sent there cannot be recovered. Use a wallet address.`,
+        undefined,
+        'invalid_input',
+      );
+    }
+    if (input.kind === 'yt') {
+      const [status, stored] = await Promise.all([this.getStatus(), this.getState()]);
+      if (syncMovesFactor(status, stored)) await this.sync({ signer });
+    }
+    const token = own[input.kind];
     return this.soroban.write(token, 'transfer', [addr(owner), addr(input.to), i128(amount)], signer);
   }
 
