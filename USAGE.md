@@ -140,7 +140,7 @@ import { KeypairSigner, SpieldClient, mainnet } from '@spield/sdk';
 
 const network = mainnet({ rpcUrl: process.env.MAINNET_RPC_URL });   // undefined: the default RPC
 const spield = new SpieldClient({ network, signer: new KeypairSigner(process.env.SPIELD_SECRET!) });
-spield.listSeries();   // mainnet-blend-2, mainnet-blend-1, plus any the hosted list adds
+spield.listSeries();   // mainnet-ustry-2, mainnet-ustry-1, mainnet-blend-3 (live), mainnet-blend-2, mainnet-blend-1 (matured)
 ```
 
 In a browser, give the wallet calls the same network, so a wallet left on Testnet is refused before
@@ -153,10 +153,36 @@ const wallet = (await restoreWallet({ network })) ?? (await pickWallet({ network
 const spield = new SpieldClient({ network, signer: wallet ?? undefined });
 ```
 
-**What a mainnet client knows.** `MAINNET_SERIES` (both matured, exits only), and anything added by
-the signed list at `https://www.spield.live/sdk/mainnet-series.json`. That list has its own pinned
-keys, separate from Testnet's, so a key used for Testnet can never add a mainnet series. A mainnet
-client refuses a Testnet series (and the reverse) at startup, by id and by contract address.
+**What a mainnet client knows.** `MAINNET_SERIES` and anything added by the signed list at
+`https://www.spield.live/sdk/mainnet-series.json`. That list has its own pinned keys, separate from
+Testnet's, so a key used for Testnet can never add a mainnet series. A mainnet client refuses a
+Testnet series (and the reverse) at startup, by id and by contract address.
+
+| id | Asset | Term | Maturity (UTC) | State |
+|---|---|---|---|---|
+| `mainnet-ustry-2` | USTRY (Etherfuse) | 60 days | 2027-01-26 17:51 | live |
+| `mainnet-ustry-1` | USTRY (Etherfuse) | 30 days | 2026-12-27 17:49 | live |
+| `mainnet-blend-3` | USDC (Circle) | 30 days | 2026-12-27 17:41 | live, deposits capped at 50 USDC |
+| `mainnet-blend-2` | USDC (Circle) | 15 days | 2026-10-26 23:12 | matured: exits only |
+| `mainnet-blend-1` | USDC (Circle) | 30 days | 2026-09-30 23:09 | matured: exits only |
+
+**Trading on the live series.** The same verbs as on Testnet. The launch pools are small, so read
+the pool first and simulate before you send:
+
+```ts
+const s3 = spield.series('mainnet-blend-3');
+const info = await s3.getInfo();         // impliedApyPct, liquidity, depositHeadroom, warnings
+const quote = await s3.quoteBuyPt({ amount: '2' });
+const p = await s3.preview('buyPt', { amount: '2' });
+if (p.ok) await s3.buyPt({ amount: '2' });  // adds the SPLDPT3 trustline first if it is missing
+
+const tsy = spield.ustrySeries('mainnet-ustry-2');
+const nav = await tsy.getNav();          // RedStone SEP-40 price; only new deposits need it fresh
+await tsy.buyPt({ amount: '10' });       // 10 USTRY -> PT; needs a USTRY trustline and USTRY
+```
+
+Mainnet USTRY (`USTRY:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC`) is bought on the
+Stellar DEX with Circle USDC; it trades within a few basis points of NAV.
 
 **Exits on the matured series.** A holder settles everything in one call, or action by action:
 

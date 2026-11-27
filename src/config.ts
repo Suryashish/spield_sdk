@@ -230,13 +230,66 @@ export const TESTNET_SERIES: readonly SeriesConfig[] = [
 /**
  * Every Spield series deployed on Stellar mainnet, newest maturity first.
  *
- * Both have matured, so they serve exits only: redeem PT (with YT before maturity), claim yield and
- * redeem fixed-rate vault receipts. LP withdrawal is in `@spield/sdk/advanced` (`SrMarketClient`).
+ * Live (launched 2026-11-27): `mainnet-ustry-2` (60 days), `mainnet-ustry-1` (30 days) and
+ * `mainnet-blend-3` (30 days). Blend Series 1 and 2 have matured and serve exits only: redeem PT,
+ * claim yield and redeem fixed-rate vault receipts. LP withdrawal is in `@spield/sdk/advanced`
+ * (`SrMarketClient`).
+ *
  * A series launched later is added by the signed hosted list (`MAINNET_REGISTRY_URL`) without an
- * SDK release. Both PTs use the asset code `SPLDPT` under different issuers: always compare
- * `code:issuer`, never the code alone.
+ * SDK release. Blend Series 1 and 2 both use the PT code `SPLDPT` under different issuers, and
+ * Series 3 uses `SPLDPT3`: always compare `code:issuer`, never the code alone. Mainnet USTRY is
+ * Etherfuse's `USTRY:GCRYUGD5…`, priced by RedStone's SEP-40 feed.
  */
 export const MAINNET_SERIES: readonly SeriesConfig[] = [
+  {
+    id: 'mainnet-ustry-2',
+    name: 'USTRY Series 2',
+    source: 'ustry',
+    expiry: 1800985911, // 2027-01-26 17:51:51 UTC (60-day term)
+    contracts: {
+      series: 'CABEXGWJKJIGOLZVEUIY5PCDFQJMAHGQHK3E3B37PJDVGCPED6NYQVZK',
+      market: 'CCZVKHKUHHRTAGD6CF5ZSTXNVE657RNUBYXZ5B76S473RIT454EBFCAN',
+      oracle: 'CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF',
+      receipt: 'CCDZ4EYDLRO7QJ2RX6WXGX6RZYJ3XYITFXWGWQL37FJNFVB6ACOA45VA',
+      pt: 'CCVL3RJFARKHQJ4RJYFTDVKP4DY3UAJ5A5OIVZDAUDFK2V3OSGRTLFSB',
+      yt: 'CCU5B3HFFW2X43DRVTNFCPMYQAONLP2KEG3CJZ7O4RZI7RRR2KHUKQZE',
+      asset: 'CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR',
+    },
+    assetTrustline: { code: 'USTRY', issuer: 'GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC' },
+  },
+  {
+    id: 'mainnet-ustry-1',
+    name: 'USTRY Series 1',
+    source: 'ustry',
+    expiry: 1798393776, // 2026-12-27 17:49:36 UTC (30-day term)
+    contracts: {
+      series: 'CDJRQ3V27HTSNTRJYRUKAPO5HDYLKCQVHBGQYJ5MOSXSZBYE2ZDHUX4D',
+      market: 'CBJ34RNSDLZHKTSLMLJ3WLG5R3PZ5U353PWAXK7SVILNDO64PQ5CCTML',
+      oracle: 'CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF',
+      receipt: 'CAPA4FAVOO2A4IZMXB7BZGKLPEFVCBNYF4WFIVPNTNVKCHQVPGL7WH6W',
+      pt: 'CCT4HFARRXRRPDF4JJOCJM2Q7MCRJBV4CIDBCNKEQNBNKTA77FV5BKNE',
+      yt: 'CASUKGHYC4AZSUOKUKYNRSRVMUG26SIYYZG5QQTUHHXE2K2X5RMAT6FP',
+      asset: 'CBLV4ATSIWU67CFSQU2NVRKINQIKUZ2ODSZBUJTJ43VJVRSBTZYOPNUR',
+    },
+    assetTrustline: { code: 'USTRY', issuer: 'GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC' },
+  },
+  {
+    id: 'mainnet-blend-3',
+    name: 'Blend USDC Series 3',
+    source: 'blend',
+    expiry: 1798393289, // 2026-12-27 17:41:29 UTC (30-day term)
+    contracts: {
+      sr: 'CDAYFUITKOEVBHBRFOVEVFARYBNW3DRUS2WVKUD25ATQ4MZKNBFMEUTD',
+      strategy: 'CA5O6ZTY4DN5FSQ3HOZCTHSS35DU3NTVJIGNTGIGQXR5ZZ2ZWTX2IORP',
+      yieldEngine: 'CD3KTKCMQ6OZ6H7T66TDUGCFJZJQMPQFB7ESZGX6ULJONXDFOGUXF2ZR',
+      market: 'CCPZ64XUKZ43PE2ZYKZTNU6C22NTOYAXEG5C2X277LOXNUAX4MNJO4HM',
+      vault: 'CDIBJVASMQJJG6QE4FZO6GWPKRQPYIXCA2MBTBLW6OS7EC5DXNMWVGED',
+      router: 'CCQKAYTRIKB6FUI5FLVZZ3SD3ZNFNSWUKLGL2YVODJPOSS2KJFG5XGPJ',
+      pt: 'CDYL4VN6ZCBOTAOZV4IV2ZMNADY4RKKRCIIVSLS56SWU4Y5Q6RY6Q23P',
+      usdc: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+    },
+    ptAsset: { code: 'SPLDPT3', issuer: 'GDGTA5KJEWWLI6DR746WOMMCL7L76F5AAKFYG5YIYQ7VPY5WOB4CIOL2' },
+  },
   {
     id: 'mainnet-blend-2',
     name: 'Blend USDC Series 2',

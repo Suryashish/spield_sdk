@@ -1,7 +1,7 @@
 import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 import { ManualSigner, SpieldClient, SpieldValidationError, mainnet } from '../../../src';
-import { MAINNET_SERIES, STELLAR_NETWORK_PASSPHRASES, blendDeployment, type BlendSeriesConfig } from '../../../src/config';
+import { MAINNET_SERIES, STELLAR_NETWORK_PASSPHRASES, blendDeployment, type BlendSeriesConfig, type UstrySeriesConfig } from '../../../src/config';
 import { DEFAULT_SIMULATION_SOURCE, MIN_INCLUSION_FEE, SorobanClient, toNum } from '../../../src/soroban';
 import { SrMarketClient } from '../../../src/sr-market';
 import { SpieldSignerError } from '../../../src/errors';
@@ -14,13 +14,19 @@ import type { BlendSeries } from '../../../src/series/types';
  *   pnpm run test:e2e:mainnet
  *   SPIELD_MAINNET_RPC_URL=https://your-provider pnpm run test:e2e:mainnet
  *
- * Both mainnet series have matured, so every check is either an invariant (wiring, maturity, exits
- * open, trading closed) or conditioned on what the chain reports, never a pinned balance.
+ * Blend Series 1 and 2 have matured; Blend Series 3 and USTRY Series 1 and 2 are live (launched
+ * 2026-11-27). Every check is either an invariant (wiring, maturity, which actions are open) chosen by
+ * the series' expiry against the clock, or conditioned on what the chain reports, never a pinned
+ * balance, so the suite keeps passing after each series matures.
  */
 const TIMEOUT = 180_000;
 const network = mainnet(process.env.SPIELD_MAINNET_RPC_URL ? { rpcUrl: process.env.SPIELD_MAINNET_RPC_URL } : {});
 const spield = new SpieldClient({ network });
 const blendConfigs = MAINNET_SERIES.filter((s): s is BlendSeriesConfig => s.source === 'blend');
+const ustryConfigs = MAINNET_SERIES.filter((s): s is UstrySeriesConfig => s.source === 'ustry');
+const isLive = (expiry: number) => expiry > Math.floor(Date.now() / 1000) + 3600;
+/** Etherfuse's mainnet USTRY, as its SAC names it. */
+const MAINNET_USTRY = 'USTRY:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC';
 
 /** Circle's USDC on mainnet, the asset every mainnet Blend series settles in. */
 const CIRCLE_USDC = 'USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
@@ -33,6 +39,8 @@ const BLEND_POOL = 'CAJJZSGMMM3PD7N33TAPHGBUGTB43OC73HVIK2L2G6BNGGGYOSSYBXBD';
 const KNOWN_HOLDERS = [
   'GB573DB2J3GJU4FB7HEAGUOTQUYISR3G2DT2TKUDHUVLUI74QPFDRDJJ',
   'GDVY6VGSUSGE4MYQJ5FAU6NGZUEGU5AAIYB57IK4MAU7GTQOIZAS6MNM',
+  // The deploy key: seeded (LP + YT) Blend Series 3 and both USTRY series on 2026-11-28.
+  'GBUPDAQJPIYQWTJGVPYSBAK5BOHC3DP7ED3AKDAEZ7FJD7NOX56Z7YDF',
 ];
 
 /** Records the transaction it is asked to sign, then refuses, so nothing can be submitted. */
@@ -46,7 +54,9 @@ describe('Mainnet: configuration', () => {
   it('uses the public network and its own series list', () => {
     expect(spield.network.key).toBe('mainnet');
     expect(spield.network.networkPassphrase).toBe(STELLAR_NETWORK_PASSPHRASES.PUBLIC);
-    expect(spield.listSeries().map((s) => s.id)).toEqual(expect.arrayContaining(['mainnet-blend-2', 'mainnet-blend-1']));
+    expect(spield.listSeries().map((s) => s.id)).toEqual(
+      expect.arrayContaining(['mainnet-ustry-2', 'mainnet-ustry-1', 'mainnet-blend-3', 'mainnet-blend-2', 'mainnet-blend-1']),
+    );
     expect(spield.listSeries().every((s) => s.id.startsWith('mainnet-'))).toBe(true);
   });
 
@@ -101,21 +111,84 @@ describe('Mainnet: series wiring and state', () => {
         expect([toNum(engine), toNum(market), toNum(router), toNum(vault)]).toEqual(Array(4).fill(config.expiry));
       }, TIMEOUT);
 
-      it('reports a matured series with exits open and trading closed', async () => {
-        const series = spield.blendSeries(config.id) as BlendSeries;
-        const info = await series.getInfo();
-        expect(info).toMatchObject({ id: config.id, source: 'blend', expiry: config.expiry, status: 'matured', paused: false });
-        expect(info.actions).toMatchObject({ buyPt: false, sellPt: false, buyYt: false, sellYt: false, fixedRateDeposit: false, redeem: true });
-        expect(info.impliedApyPct).toBeNull();
-        expect(info.warnings.join(' ')).toMatch(/matured/);
-        expect(info.tvl.raw).toBeGreaterThanOrEqual(0n);
-        await expect(series.quoteBuyPt({ amount: '1' })).rejects.toBeInstanceOf(SpieldValidationError);
-      }, TIMEOUT);
+      if (isLive(config.expiry)) {
+        it('reports a live series that trades, with a quoted fixed rate and a seeded pool', async () => {
+          const series = spield.blendSeries(config.id) as BlendSeries;
+          const info = await series.getInfo();
+          expect(info).toMatchObject({ id: config.id, source: 'blend', expiry: config.expiry, status: 'live', paused: false });
+          expect(info.actions).toMatchObject({ buyPt: true, sellPt: true });
+          expect(info.impliedApyPct).toBeGreaterThan(0);
+          expect(info.liquidity.raw).toBeGreaterThan(0n);
+          expect(info.depositCap?.raw).toBeGreaterThan(0n);
+          const quote = await series.quoteBuyPt({ amount: '0.5' });
+          // PT trades below par before maturity, so 0.5 USDC buys a little more than 0.5 PT.
+          expect(quote.ptOut.raw).toBeGreaterThan(5_000_000n);
+          expect(quote.ptOut.raw).toBeLessThan(5_100_000n);
+        }, TIMEOUT);
+      } else {
+        it('reports a matured series with exits open and trading closed', async () => {
+          const series = spield.blendSeries(config.id) as BlendSeries;
+          const info = await series.getInfo();
+          expect(info).toMatchObject({ id: config.id, source: 'blend', expiry: config.expiry, status: 'matured', paused: false });
+          expect(info.actions).toMatchObject({ buyPt: false, sellPt: false, buyYt: false, sellYt: false, fixedRateDeposit: false, redeem: true });
+          expect(info.impliedApyPct).toBeNull();
+          expect(info.warnings.join(' ')).toMatch(/matured/);
+          expect(info.tvl.raw).toBeGreaterThanOrEqual(0n);
+          await expect(series.quoteBuyPt({ amount: '1' })).rejects.toBeInstanceOf(SpieldValidationError);
+        }, TIMEOUT);
+      }
 
       it('reads an empty position for a stranger', async () => {
         const owner = Keypair.random().publicKey();
         const position = await spield.series(config.id).getPosition({ owner });
         expect(position).toMatchObject({ owner, seriesId: config.id, isEmpty: true, lp: null, fixedRateReceipts: [], needsTrustline: true });
+        expect(position.estimatedValue.raw).toBe(0n);
+      }, TIMEOUT);
+    });
+  }
+
+  for (const config of ustryConfigs) {
+    describe(config.id, () => {
+      const soroban = new SorobanClient({ network, simulationSource: DEFAULT_SIMULATION_SOURCE });
+      const c = config.contracts;
+
+      it('the series, its claim tokens and its market point at each other', async () => {
+        const [cfg, marketSeries, marketPt, marketYt, marketAsset, assetName] = await Promise.all([
+          soroban.read(c.series, 'config'),
+          soroban.read(c.market!, 'series'), soroban.read(c.market!, 'pt_token'),
+          soroban.read(c.market!, 'yt_token'), soroban.read(c.market!, 'asset_token'),
+          soroban.read(c.asset, 'name'),
+        ]);
+        const k = cfg as { tokens: string[]; asset: string; oracle: string; expiry: unknown };
+        expect(k.tokens).toEqual([c.receipt, c.pt, c.yt]);
+        expect({ asset: k.asset, oracle: k.oracle, expiry: toNum(k.expiry as never) }).toEqual({ asset: c.asset, oracle: c.oracle, expiry: config.expiry });
+        expect({ marketSeries, marketPt, marketYt, marketAsset }).toEqual({ marketSeries: c.series, marketPt: c.pt, marketYt: c.yt, marketAsset: c.asset });
+        expect(assetName).toBe(MAINNET_USTRY);
+        expect(`${config.assetTrustline.code}:${config.assetTrustline.issuer}`).toBe(MAINNET_USTRY);
+      }, TIMEOUT);
+
+      if (isLive(config.expiry)) {
+        it('reports a live series that trades against a fresh RedStone NAV', async () => {
+          const series = spield.ustrySeries(config.id);
+          const [info, nav] = await Promise.all([series.getInfo(), series.getNav()]);
+          expect(info).toMatchObject({ id: config.id, source: 'ustry', expiry: config.expiry, status: 'live', paused: false });
+          expect(info.actions).toMatchObject({ buyPt: true, sellPt: true });
+          expect(info.impliedApyPct).toBeGreaterThan(0);
+          expect(info.liquidity.raw).toBeGreaterThan(0n);
+          expect(nav.priceUsd).toBeGreaterThan(1);
+          expect(nav.priceUsd).toBeLessThan(1.2);
+          expect(nav.fresh).toBe(true);
+          // USTRY PT is $1 of USD face, so 0.1 USTRY (about $0.108) buys a little more than 0.108 PT.
+          const quote = await series.quoteBuyPt({ amount: '0.1' });
+          expect(quote.ptOut.raw).toBeGreaterThan(1_000_000n);
+          expect(quote.ptOut.raw).toBeLessThan(1_200_000n);
+        }, TIMEOUT);
+      }
+
+      it('reads an empty position for a stranger', async () => {
+        const owner = Keypair.random().publicKey();
+        const position = await spield.series(config.id).getPosition({ owner });
+        expect(position).toMatchObject({ owner, seriesId: config.id, isEmpty: true });
         expect(position.estimatedValue.raw).toBe(0n);
       }, TIMEOUT);
     });
@@ -160,9 +233,11 @@ describe('Mainnet: exits for real holders (simulated, never sent)', () => {
   }, TIMEOUT);
 
   it('builds a mainnet transaction with a market-rate fee and stops at the signer', async () => {
+    // redeemMatured only acts on matured series, so only a matured position qualifies a holder.
+    const matured = new Set(spield.listSeries({ status: 'matured' }).map((s) => s.id));
     let holder: string | undefined;
     for (const owner of KNOWN_HOLDERS) {
-      if ((await spield.getPortfolio({ owner })).positions.some((p) => p.redeemable.raw > 0n || p.claimableYield.raw > 0n)) {
+      if ((await spield.getPortfolio({ owner })).positions.some((p) => matured.has(p.seriesId) && (p.redeemable.raw > 0n || p.claimableYield.raw > 0n))) {
         holder = owner;
         break;
       }

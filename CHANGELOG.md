@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.2
+
+The three live mainnet series launched on 2026-11-27 now ship inside the SDK. No API change.
+
+### Added
+
+- **`MAINNET_SERIES`** gains `mainnet-ustry-2` (USTRY, 60 days, matures 2027-01-26),
+  `mainnet-ustry-1` (USTRY, 30 days, 2026-12-27) and `mainnet-blend-3` (Blend USDC, 30 days,
+  2026-12-27, PT `SPLDPT3`). They were already reaching 0.6.1 clients through the signed hosted list
+  at `https://www.spield.live/sdk/mainnet-series.json`; a 0.6.2 client has them without the network
+  fetch.
+- **Mainnet e2e suite** checks the live series as live (trading open, a quoted rate, a seeded pool,
+  a fresh RedStone NAV for USTRY) and the matured ones as matured, choosing by expiry, so it keeps
+  passing as each series matures. It also wires every USTRY series to its market and claim tokens.
+
+### Docs
+
+- README and USAGE list every mainnet series with its term, show trading on a live series, and name
+  mainnet USTRY (`USTRY:GCRYUGD5…`) and the `SPLDPT3` code.
+
 ## 0.6.1
 
 USTRY fixes from the 2026-11-22 review. No API removed; one optional field and one advanced read added.

@@ -55,8 +55,13 @@ The mainnet list works the same way, with `--network mainnet` on every command:
 4. `node scripts/series-registry.mjs sign --network mainnet` (signs with the `stellar keys` alias
    `spield_mainnet_series_registry` into `website/frontendnew/public/sdk/mainnet-series.json`).
 5. Deploy the website, then `node scripts/series-registry.mjs verify --network mainnet`.
-6. Add the series to `MAINNET_SERIES` at the next SDK release, and to the mainnet e2e suite's
-   expectations if it changes them (a live series has trading open; the suite assumes matured ones).
+6. Add the series to `MAINNET_SERIES` at the next SDK release. The mainnet e2e suite picks its live
+   or matured expectations from each series' expiry, so a new series needs no test edit beyond the
+   id list in "uses the public network and its own series list".
+
+A USTRY series has no deploy state file: write its entry from
+`website/frontend/src/lib/ustry-v2-mainnet-<label>.json` and `ustry-market-mainnet-<label>.json`
+(the 2026-11-27 series were exported from `MAINNET_SERIES` after a build, then `add`ed one by one).
 
 The mainnet keys (`MAINNET_REGISTRY_KEYS` in `src/registry.ts`) are separate from the Testnet keys:
 `spield_mainnet_series_registry` (in use) and `spield_mainnet_series_registry_backup` (move it

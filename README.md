@@ -3,7 +3,7 @@
 TypeScript SDK for **Spield** on Stellar: lock a fixed rate, trade yield, and redeem at maturity,
 on Blend USDC series and tokenized-Treasury (USTRY) series, through one small API.
 
-`v0.6.1` · Stellar **mainnet** and **Testnet** · Node 22+ and modern browsers · ESM + CJS + type declarations
+`v0.6.2` · Stellar **mainnet** and **Testnet** · Node 22+ and modern browsers · ESM + CJS + type declarations
 
 ## Install
 
@@ -117,20 +117,33 @@ const wallet = (await restoreWallet({ network })) ?? (await pickWallet({ network
 const spield = new SpieldClient({ network, signer: wallet ?? undefined });
 await spield.loadSeries();
 
+const blend = spield.series('mainnet-blend-3');            // live Blend USDC series
+const quote = await blend.quoteBuyPt({ amount: '10' });    // 10 USDC -> PT at today's fixed rate
+const p = await blend.preview('buyPt', { amount: '10' });  // simulate first: real funds
+if (p.ok) await blend.buyPt({ amount: '10' });
+
 const portfolio = await spield.getPortfolio();             // every mainnet position
-const p = await spield.series('mainnet-blend-2').preview('redeem'); // simulate first: real funds
-await spield.redeemMatured();                              // redeem PT, claim yield, vault receipts
+await spield.redeemMatured();                              // matured series: redeem PT, claim yield, vault receipts
 ```
 
-| id | Asset | Maturity (UTC) | State |
-|---|---|---|---|
-| `mainnet-blend-2` | USDC (Circle) | 2026-10-26 23:12 | matured: exits only |
-| `mainnet-blend-1` | USDC (Circle) | 2026-09-30 23:09 | matured: exits only |
+| id | Asset | Term | Maturity (UTC) | State |
+|---|---|---|---|---|
+| `mainnet-ustry-2` | USTRY (Etherfuse) | 60 days | 2027-01-26 17:51 | live |
+| `mainnet-ustry-1` | USTRY (Etherfuse) | 30 days | 2026-12-27 17:49 | live |
+| `mainnet-blend-3` | USDC (Circle) | 30 days | 2026-12-27 17:41 | live |
+| `mainnet-blend-2` | USDC (Circle) | 15 days | 2026-10-26 23:12 | matured: exits only |
+| `mainnet-blend-1` | USDC (Circle) | 30 days | 2026-09-30 23:09 | matured: exits only |
 
-Both shipped mainnet series have matured, so today the SDK serves exits on mainnet: `redeem`,
-`claimYield`, `fixedRate.redeem`, `redeemMatured` and `getPortfolio`; LP withdrawal is
-`SrMarketClient.removeLiquidity` in `@spield/sdk/advanced`. A new mainnet series appears through the
-hosted list without an SDK release, and trading works on it as on Testnet.
+The three live series (launched 2026-11-27) take the whole API: quote, buy and sell PT and YT,
+`fixedRate.deposit` on Blend Series 3, `getNav` on the USTRY series, `getPosition`, `claimYield` and
+`redeem`. Pools are small at launch, so quote before you size a trade: `getInfo()` reports
+`liquidity`, `depositHeadroom` and a `warnings` line when an action is unavailable. Blend Series 3
+caps deposits at 50 USDC across the whole series while it is a guarded launch.
+
+The matured Blend Series 1 and 2 serve exits: `redeem`, `claimYield`, `fixedRate.redeem`,
+`redeemMatured` and `getPortfolio`; LP withdrawal is `SrMarketClient.removeLiquidity` in
+`@spield/sdk/advanced`. A mainnet series launched later appears through the signed hosted list
+without an SDK release.
 
 What differs from Testnet:
 
@@ -151,8 +164,12 @@ What differs from Testnet:
 - **No faucets.** An account needs XLM for the base reserve and fees, plus 0.5 XLM per trustline.
 - **Series ids name their network.** A mainnet client refuses a Testnet series and the reverse, so a
   copied config fails at startup instead of calling contracts that do not exist.
-- **Both mainnet PTs use the code `SPLDPT`** under different issuers. Compare `code:issuer`, never
-  the code alone.
+- **Blend PT codes repeat.** Series 1 and 2 both use `SPLDPT` under different issuers; Series 3
+  uses `SPLDPT3`. Compare `code:issuer`, never the code alone. `ensureTrustlines()` adds the right
+  one.
+- **Mainnet USTRY is Etherfuse's** `USTRY:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC`,
+  priced by RedStone's SEP-40 feed. It trades on the Stellar DEX against Circle USDC near NAV. Only
+  new deposits need a fresh NAV; exits, PT trades and maturity never wait on it.
 
 ## How Spield works, in one paragraph
 
