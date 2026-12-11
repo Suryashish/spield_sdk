@@ -117,7 +117,7 @@ const wallet = (await restoreWallet({ network })) ?? (await pickWallet({ network
 const spield = new SpieldClient({ network, signer: wallet ?? undefined });
 await spield.loadSeries();
 
-const blend = spield.series('mainnet-blend-3');            // live Blend USDC series
+const blend = spield.series('mainnet-blend-4');            // live Blend USDC series
 const quote = await blend.quoteBuyPt({ amount: '10' });    // 10 USDC -> PT at today's fixed rate
 const p = await blend.preview('buyPt', { amount: '10' });  // simulate first: real funds
 if (p.ok) await blend.buyPt({ amount: '10' });
@@ -128,17 +128,18 @@ await spield.redeemMatured();                              // matured series: re
 
 | id | Asset | Term | Maturity (UTC) | State |
 |---|---|---|---|---|
+| `mainnet-blend-4` | USDC (Circle) | 60 days | 2027-01-29 18:20 | live |
 | `mainnet-ustry-2` | USTRY (Etherfuse) | 60 days | 2027-01-26 17:51 | live |
 | `mainnet-ustry-1` | USTRY (Etherfuse) | 30 days | 2026-12-27 17:49 | live |
 | `mainnet-blend-3` | USDC (Circle) | 30 days | 2026-12-27 17:41 | live |
 | `mainnet-blend-2` | USDC (Circle) | 15 days | 2026-10-26 23:12 | matured: exits only |
 | `mainnet-blend-1` | USDC (Circle) | 30 days | 2026-09-30 23:09 | matured: exits only |
 
-The three live series (launched 2026-11-27) take the whole API: quote, buy and sell PT and YT,
-`fixedRate.deposit` on Blend Series 3, `getNav` on the USTRY series, `getPosition`, `claimYield` and
+The four live series (Blend Series 4 launched 2026-11-30, the other three 2026-11-27) take the
+whole API: quote, buy and sell PT and YT, `fixedRate.deposit` on the Blend series, `getNav` on the USTRY series, `getPosition`, `claimYield` and
 `redeem`. Pools are small at launch, so quote before you size a trade: `getInfo()` reports
 `liquidity`, `depositHeadroom` and a `warnings` line when an action is unavailable. Blend Series 3
-caps deposits at 50 USDC across the whole series while it is a guarded launch.
+and 4 each cap deposits at 50 USDC across the whole series while they are guarded launches.
 
 The matured Blend Series 1 and 2 serve exits: `redeem`, `claimYield`, `fixedRate.redeem`,
 `redeemMatured` and `getPortfolio`; LP withdrawal is `SrMarketClient.removeLiquidity` in
@@ -165,7 +166,7 @@ What differs from Testnet:
 - **Series ids name their network.** A mainnet client refuses a Testnet series and the reverse, so a
   copied config fails at startup instead of calling contracts that do not exist.
 - **Blend PT codes repeat.** Series 1 and 2 both use `SPLDPT` under different issuers; Series 3
-  uses `SPLDPT3`. Compare `code:issuer`, never the code alone. `ensureTrustlines()` adds the right
+  and 4 use `SPLDPT3` and `SPLDPT4`. Compare `code:issuer`, never the code alone. `ensureTrustlines()` adds the right
   one.
 - **Mainnet USTRY is Etherfuse's** `USTRY:GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC`,
   priced by RedStone's SEP-40 feed. It trades on the Stellar DEX against Circle USDC near NAV. Only
@@ -469,6 +470,71 @@ import { blendDeployment, SorobanClient, SrMarketClient } from '@spield/sdk/adva
 
 They mirror the contracts one to one and do less for you: amounts are in contract units (SR shares,
 not USDC) and there is no automatic trustline. See [USAGE.md](./USAGE.md#advanced).
+
+### Trade with SR
+
+SR is the series' yield-bearing wrapper around USDC. The market trades PT and YT against SR, so the
+SR routes are the market's own methods, in `@spield/sdk/advanced`. Amounts are SR shares, and
+quotes are reads that need no signer.
+
+```ts
+import { KeypairSigner, MAINNET_SERIES, mainnet, type BlendSeriesConfig } from '@spield/sdk';
+import {
+  DEFAULT_SIMULATION_SOURCE, SorobanClient, SrMarketClient, StandardizedReturnClient, blendDeployment,
+} from '@spield/sdk/advanced';
+
+const config = MAINNET_SERIES.find((s): s is BlendSeriesConfig => s.id === 'mainnet-blend-4')!;
+const deployment = blendDeployment(mainnet(), config);
+const signer = new KeypairSigner(process.env.SPIELD_SECRET!);   // leave out for read-only quotes
+const soroban = new SorobanClient({ network: deployment, signer, simulationSource: DEFAULT_SIMULATION_SOURCE });
+const sr = new StandardizedReturnClient(deployment, soroban, signer);
+const market = new SrMarketClient(deployment, soroban, signer);
+
+await sr.deposit({ amount: '5' });                              // USDC in, SR shares out
+
+// Buy PT with SR
+const buyPt = await market.quoteBuyPt({ srIn: '2' });           // { input, output, available }
+if (buyPt.available) await market.buyPt({ srIn: '2', minPtOut: buyPt.output.raw * 99n / 100n });
+
+// Buy YT with SR: name the YT you want; maxSrIn caps the SR spent (default: quote + 3%)
+const buyYt = await market.quoteBuyYt({ ytOut: '1' });          // buyYt.output is the SR cost
+if (buyYt.available) await market.buyYt({ ytOut: '1', maxSrIn: buyYt.output.raw * 103n / 100n });
+
+// Sell PT for SR
+const sellPt = await market.quoteSellPt({ ptIn: '1' });
+await market.sellPt({ ptIn: '1', minSrOut: sellPt.output.raw * 99n / 100n });
+
+// Sell YT for SR
+const sellYt = await market.quoteSellYt({ ytIn: '1' });
+await market.sellYt({ ytIn: '1', minSrOut: sellYt.output.raw * 99n / 100n });
+
+await sr.redeem({ shares: '1' });                               // SR back to USDC
+```
+
+Every trade also takes `deadlineLedger` and `signer`. PT is a classic asset, so the wallet needs its
+trustline first (`spield.series(id).ensureTrustlines()`).
+
+**The USDC routes** are the series calls in the tables above: `quoteBuyPt` / `buyPt`, `quoteSellPt` /
+`sellPt`, `quoteBuyYt` / `buyYt` and `quoteSellYt` / `sellYt` on a series handle take and pay USDC (with `slippageBps`; the YT trades take two signatures on Blend). At contract level the same routes are `SrRouterClient` in
+`@spield/sdk/advanced`.
+
+## Examples
+
+Six small runnable examples ship in the package, under `node_modules/@spield/sdk/examples/`, and in
+the repository's [`examples/`](./examples) folder. Each has its own README and runs with
+`pnpm install && pnpm start` (they read Testnet).
+
+| Example | What it shows |
+|---|---|
+| [`series-overview`](./examples/series-overview) | Every series in the registry, with live market data |
+| [`market-quotes`](./examples/market-quotes) | Quotes for buying and selling PT and YT at three sizes |
+| [`fixed-rate-vault`](./examples/fixed-rate-vault) | The simplest fixed rate: deposit USDC, get a receipt with a set payout |
+| [`portfolio-snapshot`](./examples/portfolio-snapshot) | One wallet's holdings across every series |
+| [`error-handling`](./examples/error-handling) | Every error the SDK throws, and how to tell them apart |
+| [`amount-utils`](./examples/amount-utils) | The amount helpers, checked offline |
+
+The repository also has [`sdk-test-app`](./examples/sdk-test-app), a plain browser console for trying
+the API by hand; it is not in the npm package.
 
 ## Development
 

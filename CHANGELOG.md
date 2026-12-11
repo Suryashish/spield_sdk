@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.3
+
+Blend USDC Series 4 ships inside the SDK, the examples ship in the package, and the README shows
+trading with SR. No API change.
+
+### Added
+
+- **`MAINNET_SERIES`** gains `mainnet-blend-4` (Blend USDC, 60 days, launched 2026-11-30, matures
+  2027-01-29, PT `SPLDPT4`, deposits capped at 50 USDC). It was already reaching 0.6.1 and 0.6.2
+  clients through the signed hosted list at `https://www.spield.live/sdk/mainnet-series.json`; a
+  0.6.3 client has it without the network fetch.
+- **`registry/mainnet-series.json`** carries Series 4, matching the signed hosted list. A unit test
+  now checks that `MAINNET_SERIES` and this file agree entry for entry.
+- **`examples/`** is included in the npm package (six small TypeScript examples). The
+  `sdk-test-app` browser playground stays on GitHub only.
+
+### Docs
+
+- README and USAGE list Series 4, and the live mainnet examples use it (Series 3 matures on
+  2026-12-27).
+- README: a "Trade with SR" section shows buying and selling PT and YT with SR through
+  `@spield/sdk/advanced`.
+
 ## 0.6.2
 
 The three live mainnet series launched on 2026-11-27 now ship inside the SDK. No API change.

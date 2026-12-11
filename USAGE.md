@@ -140,7 +140,7 @@ import { KeypairSigner, SpieldClient, mainnet } from '@spield/sdk';
 
 const network = mainnet({ rpcUrl: process.env.MAINNET_RPC_URL });   // undefined: the default RPC
 const spield = new SpieldClient({ network, signer: new KeypairSigner(process.env.SPIELD_SECRET!) });
-spield.listSeries();   // mainnet-ustry-2, mainnet-ustry-1, mainnet-blend-3 (live), mainnet-blend-2, mainnet-blend-1 (matured)
+spield.listSeries();   // mainnet-blend-4, mainnet-ustry-2, mainnet-ustry-1, mainnet-blend-3 (live), mainnet-blend-2, mainnet-blend-1 (matured)
 ```
 
 In a browser, give the wallet calls the same network, so a wallet left on Testnet is refused before
@@ -160,6 +160,7 @@ Testnet series (and the reverse) at startup, by id and by contract address.
 
 | id | Asset | Term | Maturity (UTC) | State |
 |---|---|---|---|---|
+| `mainnet-blend-4` | USDC (Circle) | 60 days | 2027-01-29 18:20 | live, deposits capped at 50 USDC |
 | `mainnet-ustry-2` | USTRY (Etherfuse) | 60 days | 2027-01-26 17:51 | live |
 | `mainnet-ustry-1` | USTRY (Etherfuse) | 30 days | 2026-12-27 17:49 | live |
 | `mainnet-blend-3` | USDC (Circle) | 30 days | 2026-12-27 17:41 | live, deposits capped at 50 USDC |
@@ -170,11 +171,11 @@ Testnet series (and the reverse) at startup, by id and by contract address.
 the pool first and simulate before you send:
 
 ```ts
-const s3 = spield.series('mainnet-blend-3');
-const info = await s3.getInfo();         // impliedApyPct, liquidity, depositHeadroom, warnings
-const quote = await s3.quoteBuyPt({ amount: '2' });
-const p = await s3.preview('buyPt', { amount: '2' });
-if (p.ok) await s3.buyPt({ amount: '2' });  // adds the SPLDPT3 trustline first if it is missing
+const s4 = spield.series('mainnet-blend-4');
+const info = await s4.getInfo();         // impliedApyPct, liquidity, depositHeadroom, warnings
+const quote = await s4.quoteBuyPt({ amount: '2' });
+const p = await s4.preview('buyPt', { amount: '2' });
+if (p.ok) await s4.buyPt({ amount: '2' });  // adds the SPLDPT4 trustline first if it is missing
 
 const tsy = spield.ustrySeries('mainnet-ustry-2');
 const nav = await tsy.getNav();          // RedStone SEP-40 price; only new deposits need it fresh

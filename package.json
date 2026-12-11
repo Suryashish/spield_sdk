@@ -1,6 +1,6 @@
 {
   "name": "@spield/sdk",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "TypeScript SDK for Spield fixed-rate yield on Stellar mainnet and Testnet: Blend USDC and USTRY series.",
   "repository": {
     "type": "git",
@@ -53,6 +53,9 @@
   },
   "files": [
     "dist",
+    "examples",
+    "!examples/sdk-test-app",
+    "!examples/*/pnpm-lock.yaml",
     "README.md",
     "USAGE.md",
     "CHANGELOG.md",

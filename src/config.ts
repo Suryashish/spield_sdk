@@ -230,17 +230,35 @@ export const TESTNET_SERIES: readonly SeriesConfig[] = [
 /**
  * Every Spield series deployed on Stellar mainnet, newest maturity first.
  *
- * Live (launched 2026-11-27): `mainnet-ustry-2` (60 days), `mainnet-ustry-1` (30 days) and
- * `mainnet-blend-3` (30 days). Blend Series 1 and 2 have matured and serve exits only: redeem PT,
+ * Live: `mainnet-blend-4` (60 days, launched 2026-11-30), and from 2026-11-27 `mainnet-ustry-2`
+ * (60 days), `mainnet-ustry-1` (30 days) and `mainnet-blend-3` (30 days). Blend Series 1 and 2 have
+ * matured and serve exits only: redeem PT,
  * claim yield and redeem fixed-rate vault receipts. LP withdrawal is in `@spield/sdk/advanced`
  * (`SrMarketClient`).
  *
  * A series launched later is added by the signed hosted list (`MAINNET_REGISTRY_URL`) without an
  * SDK release. Blend Series 1 and 2 both use the PT code `SPLDPT` under different issuers, and
- * Series 3 uses `SPLDPT3`: always compare `code:issuer`, never the code alone. Mainnet USTRY is
+ * Series 3 and 4 use `SPLDPT3` and `SPLDPT4`: always compare `code:issuer`, never the code alone. Mainnet USTRY is
  * Etherfuse's `USTRY:GCRYUGD5…`, priced by RedStone's SEP-40 feed.
  */
 export const MAINNET_SERIES: readonly SeriesConfig[] = [
+  {
+    id: 'mainnet-blend-4',
+    name: 'Blend USDC Series 4',
+    source: 'blend',
+    expiry: 1801246835, // 2027-01-29 18:20:35 UTC (60-day term)
+    contracts: {
+      sr: 'CC6JYHXTKPH6K4NO2RG7DDQHGHJ5HTNXUFGA2X2T6SI5T3F5ABKJHEIO',
+      strategy: 'CDRUNTUZS6X3DZDPSQAMQNNMW3WN3ITPDCMMT2645YRZYUI6AC2PWRE6',
+      yieldEngine: 'CAL4EGYMVJ45ODTTFQIGGLAMFQ5OF6YLCNKOKMEGHC5N7KWR6AGDBMTK',
+      market: 'CD5PCNVOWJPXHDCCV5EG2YUUMGQW5QCQNASHPX5SVUPJJ6GQNVKCW3P2',
+      vault: 'CBJJJMYDUXH7V6CNJ5VDNSCZO4TLCRDKLRKAZMKC4YOCZZU47NARVCQU',
+      router: 'CDGSRLSAA4LB4HG4OZCGRBJW6MC3MNJTFVTXL7TTFWM67CAXR2OSVT43',
+      pt: 'CCQPF4AKZOEFMN373OLZNRMQFOBTFSNMLU2KVU5BTMGDONGSEGQUYOJP',
+      usdc: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+    },
+    ptAsset: { code: 'SPLDPT4', issuer: 'GD5JEQX3M54O6ASPXXJ5W5T6ER3LBWTDXVNWJGYKP2PUBIKZ3JGZTDY6' },
+  },
   {
     id: 'mainnet-ustry-2',
     name: 'USTRY Series 2',

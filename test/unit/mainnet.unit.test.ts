@@ -64,14 +64,22 @@ describe('MAINNET_SERIES', () => {
     }
   });
 
-  it('keeps the two SPLDPT issuers apart, and gives Series 3 its own code', () => {
+  it('keeps the two SPLDPT issuers apart, and gives Series 3 and 4 their own codes', () => {
     type Blend = Extract<(typeof MAINNET_SERIES)[number], { source: 'blend' }>;
     const byId = (id: string) => MAINNET_SERIES.find((s) => s.id === id) as Blend;
-    const [s3, s2, s1] = [byId('mainnet-blend-3'), byId('mainnet-blend-2'), byId('mainnet-blend-1')];
+    const [s4, s3, s2, s1] = [byId('mainnet-blend-4'), byId('mainnet-blend-3'), byId('mainnet-blend-2'), byId('mainnet-blend-1')];
     expect(s2.ptAsset.code).toBe(s1.ptAsset.code);
     expect(s2.ptAsset.issuer).not.toBe(s1.ptAsset.issuer);
     expect(s3.ptAsset.code).toBe('SPLDPT3');
-    expect(new Set([s1, s2, s3].map((s) => s.ptAsset.issuer)).size).toBe(3);
+    expect(s4.ptAsset.code).toBe('SPLDPT4');
+    expect(new Set([s1, s2, s3, s4].map((s) => s.ptAsset.issuer)).size).toBe(4);
+  });
+
+  it('matches the signed hosted list in registry/mainnet-series.json, entry for entry', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const registry = JSON.parse(await readFile(new URL('../../registry/mainnet-series.json', import.meta.url), 'utf8'));
+    expect(registry.map((s: { id: string }) => s.id)).toEqual(MAINNET_SERIES.map((s) => s.id));
+    expect(registry).toEqual(MAINNET_SERIES.map((s) => ({ ...s })));
   });
 
   it('lists the live USTRY series on the real mainnet USTRY and RedStone feed', () => {
@@ -121,9 +129,9 @@ describe('a mainnet client', () => {
     const key = Keypair.random();
     // A made-up future series (an id no build ships), cloned from a real Blend entry.
     const blend2 = MAINNET_SERIES.find((s) => s.id === 'mainnet-blend-2')!;
-    const s3 = defineSeries({ ...blend2, id: 'mainnet-blend-4', name: 'Blend USDC Series 4', expiry: 1803000000 } as typeof blend2 & { source: 'blend' });
+    const s3 = defineSeries({ ...blend2, id: 'mainnet-blend-5', name: 'Blend USDC Series 5', expiry: 1803000000 } as typeof blend2 & { source: 'blend' });
     const ok = new SpieldClient({ network: mainnet(), registry: { publicKey: key.publicKey(), fetch: (async () => reply(sign([s3], key))) as unknown as typeof globalThis.fetch } });
-    expect(await ok.loadSeries()).toMatchObject({ state: 'loaded', added: ['mainnet-blend-4'] });
+    expect(await ok.loadSeries()).toMatchObject({ state: 'loaded', added: ['mainnet-blend-5'] });
 
     const wrongNet = new SpieldClient({ network: mainnet(), registry: { publicKey: key.publicKey(), fetch: (async () => reply(sign([s3], key, STELLAR_NETWORK_PASSPHRASES.TESTNET))) as unknown as typeof globalThis.fetch } });
     expect(await wrongNet.loadSeries()).toMatchObject({ state: 'failed', error: 'registry is for a different network' });

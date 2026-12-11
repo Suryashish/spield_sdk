@@ -55,7 +55,7 @@ describe('Mainnet: configuration', () => {
     expect(spield.network.key).toBe('mainnet');
     expect(spield.network.networkPassphrase).toBe(STELLAR_NETWORK_PASSPHRASES.PUBLIC);
     expect(spield.listSeries().map((s) => s.id)).toEqual(
-      expect.arrayContaining(['mainnet-ustry-2', 'mainnet-ustry-1', 'mainnet-blend-3', 'mainnet-blend-2', 'mainnet-blend-1']),
+      expect.arrayContaining(['mainnet-blend-4', 'mainnet-ustry-2', 'mainnet-ustry-1', 'mainnet-blend-3', 'mainnet-blend-2', 'mainnet-blend-1']),
     );
     expect(spield.listSeries().every((s) => s.id.startsWith('mainnet-'))).toBe(true);
   });
@@ -225,7 +225,12 @@ describe('Mainnet: exits for real holders (simulated, never sent)', () => {
           previewed += 1;
         }
         const claim = await s.preview('claimYield', {}, { owner });
-        if (p.claimableYield.raw > 0n) expect(claim).toMatchObject({ ok: true, steps: ['claim'], simulated: true });
+        // A USTRY series behind its NAV feed syncs first, so its claim can be two steps.
+        const steps = s.source === 'ustry' ? [['claim'], ['sync', 'claim']] : [['claim']];
+        if (p.claimableYield.raw > 0n) {
+          expect(claim).toMatchObject({ ok: true, simulated: true });
+          expect(steps).toContainEqual((claim as { steps: string[] }).steps);
+        }
         else expect(claim).toMatchObject({ ok: false, reason: 'nothing_to_claim' });
       }
     }
